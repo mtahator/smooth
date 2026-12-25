@@ -134,6 +134,8 @@ pub struct Palette {
     pub on_accent: Color,
     /// Glass tint, top and bottom.
     pub tint: (Color, Color),
+    /// One plain colour: no light falls on it.
+    pub flat: bool,
     /// The opaque fallback when Windows' transparency effects are off.
     pub solid: Color,
     pub rim: Color,
@@ -143,6 +145,57 @@ pub struct Palette {
 }
 
 impl Palette {
+    /// The tint from top to bottom: the light that falls on the glass lifts its upper part.
+    pub fn sheen(&self) -> [(f32, Color); 3] {
+        let (top, bottom) = self.tint;
+        if self.flat {
+            return [(0.0, top), (0.34, top), (1.0, bottom)];
+        }
+        let lit = top.mix(Color::WHITE, if self.dark { 0.085 } else { 0.5 }).alpha(top.a);
+        [(0.0, lit), (0.34, top), (1.0, bottom)]
+    }
+    /// The edge, from the top left corner to the bottom right one: bright where the light enters and
+    /// where it leaves, faint along the way.
+    pub fn edge(&self) -> [(f32, Color); 4] {
+        let a = |k: f32| self.rim.alpha((self.rim.a * k).min(1.0));
+        [(0.0, a(2.3)), (0.28, a(0.75)), (0.72, a(0.4)), (1.0, a(1.4))]
+    }
+    /// The soft light just inside the edge that makes the glass look thick, from top to bottom.
+    pub fn bevel(&self) -> [(f32, Color); 4] {
+        let a = |k: f32| Color::WHITE.alpha(k * if self.dark { 1.0 } else { 3.0 });
+        let a = |k: f32| a(if self.flat { 0.0 } else { k });
+        [(0.0, a(0.11)), (0.3, a(0.0)), (0.8, a(0.0)), (1.0, a(0.055))]
+    }
+    /// Frosted glass: clear, so that what lies under it shows through. `strength` is how much colour
+    /// it has, from none at all.
+    pub fn frosted(mut self, strength: f32) -> Self {
+        let a = strength.clamp(0.0, 0.95) * 0.75;
+        self.tint = (self.tint.0.alpha(a), self.tint.1.alpha(a + 0.03 * strength));
+        self.rim = self.rim.alpha((self.rim.a * 1.35).min(1.0));
+        self
+    }
+    /// The glass in a colour of its own, lighter (`shade` above zero) or darker.
+    pub fn dyed(mut self, color: Option<Color>, shade: f32) -> Self {
+        let one = |c: Color| {
+            let a = c.a;
+            let mut out = color.map_or(c, |k| c.mix(k, 0.6));
+            let to = if shade > 0.0 { Color::WHITE } else { Color::BLACK };
+            out = out.mix(to, shade.abs().min(1.0));
+            // A shade has to be seen on the clearest glass too.
+            out.alpha(a + (0.6 - a).max(0.0) * shade.abs().min(1.0))
+        };
+        self.tint = (one(self.tint.0), one(self.tint.1));
+        self
+    }
+    /// Solid black with light on it, like the island of a phone.
+    pub fn island(accent: Color) -> Self {
+        let mut p = Self::new(true, accent, 0.95);
+        p.tint = (Color::BLACK, Color::BLACK);
+        p.solid = Color::BLACK;
+        p.rim = Color::WHITE.alpha(0.04);
+        p.flat = true;
+        p
+    }
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
         let (h, _, _) = accent.hsl();
         let strength = strength.clamp(0.3, 0.95);
@@ -152,6 +205,7 @@ impl Palette {
             let deep = Color::from_hsl(h, 0.20, 0.055);
             Self {
                 dark,
+                flat: false,
                 text: rgb(0xf6f6f8),
                 dim: Color::WHITE.alpha(0.66),
                 faint: Color::WHITE.alpha(0.42),
@@ -159,15 +213,15 @@ impl Palette {
                 track: Color::WHITE.alpha(0.12),
                 well: Color::WHITE.alpha(0.065),
                 raised: Color::WHITE.alpha(0.17),
-                glow: Color::WHITE.alpha(0.065),
+                glow: accent.mix(Color::WHITE, 0.3).alpha(0.13),
                 line: Color::WHITE.alpha(0.09),
                 accent,
                 on_accent,
                 tint: (base.alpha(strength), deep.alpha((strength + 0.08).min(0.97))),
                 solid: Color::from_hsl(h, 0.10, 0.09),
                 rim: Color::WHITE.alpha(0.16),
-                good: rgb(0x4ade80),
-                warn: rgb(0xfbbf24),
+                good: accent.mix(Color::WHITE, 0.22),
+                warn: accent.mix(Color::WHITE, 0.5),
                 bad: rgb(0xf87171),
             }
         } else {
@@ -180,6 +234,7 @@ impl Palette {
             }
             Self {
                 dark,
+                flat: false,
                 text: rgb(0x16161a),
                 dim: Color::BLACK.alpha(0.62),
                 faint: Color::BLACK.alpha(0.44),
@@ -187,15 +242,15 @@ impl Palette {
                 track: Color::BLACK.alpha(0.08),
                 well: Color::BLACK.alpha(0.055),
                 raised: Color::WHITE.alpha(0.88),
-                glow: Color::BLACK.alpha(0.045),
+                glow: accent.alpha(0.1),
                 line: Color::BLACK.alpha(0.08),
                 accent,
                 on_accent: Color::WHITE,
                 tint: (base.alpha(strength), base.mix(Color::from_hsl(h, 0.35, 0.9), 0.6).alpha((strength + 0.06).min(0.97))),
                 solid: Color::from_hsl(h, 0.16, 0.95),
                 rim: Color::WHITE.alpha(0.7),
-                good: rgb(0x16a34a),
-                warn: rgb(0xb45309),
+                good: accent,
+                warn: accent.mix(Color::BLACK, 0.28),
                 bad: rgb(0xdc2626),
             }
         }

@@ -44,10 +44,11 @@ const BEST: GUID = GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238);
 fn powrprof(name: PCSTR) -> Option<unsafe extern "system" fn() -> isize> {
     unsafe { GetProcAddress(LoadLibraryExW(w!("powrprof.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?, name) }
 }
-/// The slider in Windows' power settings. `None` when the current plan has no modes.
+/// The mode chosen in Windows' power settings. `None` when the current plan has no modes. Not the
+/// one in effect: with energy saver on that is always efficiency, and a choice would seem lost.
 pub fn mode() -> Option<Mode> {
     unsafe {
-        let f: unsafe extern "system" fn(*mut GUID) -> u32 = std::mem::transmute(powrprof(s!("PowerGetEffectiveOverlayScheme"))?);
+        let f: unsafe extern "system" fn(*mut GUID) -> u32 = std::mem::transmute(powrprof(s!("PowerGetActualOverlayScheme")).or_else(|| powrprof(s!("PowerGetEffectiveOverlayScheme")))?);
         let mut g = GUID::zeroed();
         (f(&mut g) == 0).then_some(match g {
             EFFICIENCY => Mode::Efficiency,

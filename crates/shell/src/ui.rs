@@ -1,6 +1,7 @@
 //! The controls. A view is a function that draws itself and says what can be clicked;
 //! anything that has to move is declared here and carried out by the compositor.
 use crate::state::*;
+
 use smooth_compose::{Align, Bitmap, Painter, TextStyle};
 use smooth_core::color::{Color, Palette};
 use smooth_core::{rect, Rect};
@@ -28,6 +29,7 @@ pub mod g {
     pub const BELL: char = '\u{EA8F}';
     pub const CALENDAR: char = '\u{E787}';
     pub const ADD: char = '\u{E710}';
+    pub const MINUS: char = '\u{E738}';
     pub const DOWNLOAD: char = '\u{E896}';
     pub const DELETE: char = '\u{E74D}';
     pub const PIN: char = '\u{E718}';
@@ -37,6 +39,9 @@ pub mod g {
     pub const RIGHT: char = '\u{E76C}';
     pub const LEFT: char = '\u{E76B}';
     pub const DOWN: char = '\u{E70D}';
+    pub const UP: char = '\u{E70E}';
+    pub const FULL: char = '\u{E740}';
+    pub const SMALL: char = '\u{E73F}';
     pub const BACK: char = '\u{E72B}';
     pub const FOLDER: char = '\u{E8B7}';
     pub const FILE: char = '\u{E8A5}';
@@ -76,6 +81,7 @@ pub mod g {
     pub const TODO: char = '\u{E9D5}';
     pub const STASH: char = '\u{F0E3}';
     pub const BOLT: char = '\u{E945}';
+    pub const CAFE: char = '\u{EC32}';
     pub const SCREEN: char = '\u{E7F4}';
     pub const PLACE: char = '\u{E707}';
     pub const CAST: char = '\u{EC15}';
@@ -96,6 +102,8 @@ pub enum Role {
     Slider,
     Field,
 }
+
+pub const NOTE_LINE: f32 = 20.0;
 
 #[derive(Clone)]
 pub struct Spot {
@@ -158,6 +166,10 @@ pub struct Out {
     pub spots: Vec<Spot>,
     /// Where the scrolled part goes and how tall it is.
     pub body: Option<(Rect, f32)>,
+    /// How far down the scrolled part is when it is first seen.
+    pub start: f32,
+    /// Another number for another kind of scrolled part, which then starts at `start`.
+    pub turn: u8,
     pub caret: Option<Rect>,
     /// The selection frame; it glides between places.
     pub ring: Option<(Rect, f32)>,
@@ -248,8 +260,14 @@ impl<'a, 'p> Ui<'a, 'p> {
             Kind::Normal => (self.c.track, self.c.text),
             Kind::Quiet => (Color::BLACK.alpha(0.0), self.c.dim),
         };
-        let q = (r.h / 2.0).min(14.0);
+        let q = r.h / 2.0;
         self.p.fill(r, q, bg);
+        // Light catches the upper edge of what can be pressed.
+        match kind {
+            Kind::Primary => self.p.fill_gradient(r, q, &[(0.0, Color::WHITE.alpha(0.2)), (0.55, Color::WHITE.alpha(0.0))], false),
+            Kind::Normal => self.p.stroke(r, q, 1.0, self.c.line),
+            Kind::Quiet => {}
+        }
         match glyph {
             Some(gl) if label.is_empty() => self.p.icon(gl, r, 14.0, fg),
             Some(gl) => {
@@ -290,20 +308,29 @@ impl<'a, 'p> Ui<'a, 'p> {
         s.value = v;
     }
     pub fn segments(&mut self, r: Rect, items: &[(String, bool, Act)]) {
-        self.p.fill(r, 12.0, self.c.well);
+        // Spread over a whole screen it would be hard to take in, so it stops growing.
+        let wide = r.w.min(items.len() as f32 * 150.0);
+        let r = rect(r.x + ((r.w - wide) / 2.0).round(), r.y, wide, r.h);
+        let q = r.h / 2.0;
+        self.p.fill(r, q, self.c.well);
+        self.p.stroke(r, q, 1.0, self.c.line);
         let cells = r.inset(3.0, 3.0).columns(items.len(), 3.0);
         for ((label, on, act), cell) in items.iter().zip(cells) {
+            let q = cell.h / 2.0;
             if *on {
-                self.p.fill(cell, 9.5, self.c.raised);
+                self.p.fill(cell.offset(0.0, 1.0), q, Color::BLACK.alpha(0.16));
+                self.p.fill(cell, q, self.c.raised);
+                self.p.stroke(cell, q, 1.0, self.c.line);
             }
             self.center(label, cell.inset(4.0, 0.0), 12.5, if *on { 600 } else { 400 }, if *on { self.c.text } else { self.c.dim });
-            let s = self.spot(cell, label, 9.5, act.clone());
+            let s = self.spot(cell, label, q, act.clone());
             s.role = Role::Radio(*on);
         }
     }
     pub fn field(&mut self, r: Rect, f: Field, placeholder: &str, glyph: Option<char>, size: f32) {
         let on = self.st.field == Some(f);
-        self.p.fill(r, (r.h / 2.0).min(14.0), if on { self.c.raised } else { self.c.well });
+        self.p.fill(r, r.h / 2.0, if on { self.c.raised } else { self.c.well });
+        self.p.stroke(r, r.h / 2.0, 1.0, if on { self.c.accent.alpha(0.6) } else { self.c.line });
         let mut a = r.inset(14.0, 0.0);
         if let Some(gl) = glyph {
             self.p.icon(gl, a.cut_left(18.0), 15.0, self.c.dim);
@@ -343,6 +370,109 @@ impl<'a, 'p> Ui<'a, 'p> {
         if on {
             self.out.caret = Some(rect(a.x + caret - shift, a.cy() - size * 0.7, 1.6, size * 1.4));
         }
+    }
+    /// The notes: Markdown as it reads, but what is typed on the line with the caret.
+    pub fn notes(&mut self, r: Rect, placeholder: &str) {
+        let on = self.st.field == Some(Field::Notes);
+        self.p.fill(r, 12.0, if on { self.c.raised } else { self.c.well });
+        self.notes_bare(r, placeholder);
+    }
+    /// The same without a ground of its own, for a card that already has one.
+    pub fn notes_bare(&mut self, r: Rect, placeholder: &str) {
+        let f = Field::Notes;
+        let on = self.st.field == Some(f);
+        let s = self.spot(r, placeholder, 12.0, Act::Field(f));
+        s.role = Role::Field;
+        s.glow = None;
+        let a = r.inset(12.0, 10.0);
+        let empty = Default::default();
+        let t = self.st.drafts.get(&f).unwrap_or(&empty);
+        self.out.edits.push((f, a, crate::notes::SIZE));
+        if t.is_empty() {
+            self.p.text(placeholder, rect(a.x, a.y, a.w, NOTE_LINE), Self::style(13.0, 400, self.c.faint, Align::Left));
+        }
+        let doc = crate::notes::lay(self.p.shared(), &t.text, a.w, on.then_some(t.caret), &self.c);
+        let at = doc.caret(t.caret);
+        let mut top = (self.st.note_top.get() as f32).min((doc.h - a.h).max(0.0));
+        if on && self.st.note_seen.get() != t.caret {
+            top = top.clamp((at.bottom() - a.h).max(0.0), at.y.max(0.0));
+            self.st.note_seen.set(t.caret);
+        }
+        self.st.note_top.set(top.round() as usize);
+        let top = top.round();
+        self.p.clip(a.inset(-4.0, 0.0));
+        let (x, y) = (a.x, a.y - top);
+        if on {
+            let (l, r) = t.selection();
+            if l < r {
+                for b in doc.marked(l, r) {
+                    self.p.fill(b.offset(x, y), 4.0, self.c.accent.alpha(0.35));
+                }
+            }
+        }
+        for b in &doc.blocks {
+            if y + b.y + b.h < a.y || y + b.y > a.bottom() {
+                continue;
+            }
+            self.note_block(b, x, y + b.y, a);
+        }
+        self.p.unclip();
+        let caret = at.offset(x, y);
+        if on && caret.y >= a.y - 2.0 && caret.bottom() <= a.bottom() + 6.0 {
+            self.out.caret = Some(caret);
+        }
+    }
+    fn note_block(&mut self, b: &crate::notes::Block, x: f32, y: f32, a: Rect) {
+        use smooth_core::markdown::Kind;
+        let c = self.c;
+        if let Some(m) = &b.formula {
+            let (left, base) = (a.x + ((a.w - m.w) / 2.0).max(0.0), y + 6.0 + m.up);
+            for d in &m.parts {
+                match d {
+                    crate::notes::Draw::Text { x, y, s, size } => {
+                        let r = rect(left + x, base + y - size * 0.82, size * s.chars().count() as f32 + 12.0, size * 1.35);
+                        self.p.text(s, r, Self::style(*size, 400, c.text, Align::Left));
+                    }
+                    crate::notes::Draw::Line(r) => self.p.fill(r.offset(left, base), 0.5, c.text),
+                }
+            }
+            return;
+        }
+        let rtl = b.rtl();
+        // The start side of the line, where its gutter is.
+        let gutter = b.x + b.w;
+        let mark = |w: f32| if rtl { rect(x + gutter + 2.0, y, w, 20.0) } else { rect(x + b.x - w - 2.0, y, w, 20.0) };
+        match b.line.kind {
+            Kind::Code | Kind::Fence => self.p.fill(rect(x, y, a.w, b.h), 0.0, c.well),
+            Kind::Rule if !b.raw => self.p.fill(rect(x, y + b.h / 2.0, a.w, 1.0), 0.0, c.line),
+            Kind::Quote if !b.raw => self.p.fill(if rtl { rect(x + a.w - 3.0, y, 3.0, b.h) } else { rect(x, y, 3.0, b.h) }, 1.5, c.accent),
+            Kind::Bullet if !b.raw => {
+                let m = mark(14.0);
+                self.p.circle(m.cx(), y + 11.0, if b.line.indent % 2 == 0 { 2.8 } else { 2.0 }, c.accent);
+            }
+            Kind::Number(n) if !b.raw => self.p.text(&format!("{n}."), mark(20.0), Self::style(13.0, 600, c.accent, if rtl { Align::Left } else { Align::Right })),
+            Kind::Check(done) if !b.raw => {
+                let m = mark(18.0).center(16.0, 16.0);
+                if done {
+                    self.p.fill(m, 5.0, c.accent);
+                    self.p.icon(g::CHECK, m, 10.0, c.on_accent);
+                } else {
+                    self.p.stroke(m, 5.0, 1.5, c.dim);
+                }
+                if m.y >= a.y && m.bottom() <= a.bottom() {
+                    let s = self.spot(m.inset(-4.0, -3.0), "", 6.0, Act::NoteCheck(self.line_number(b.line.from)));
+                    s.role = Role::Toggle(done);
+                }
+            }
+            _ => {}
+        }
+        if let Some(p) = &b.para {
+            self.p.para(p, x + b.x, y + 2.0, c.text);
+        }
+    }
+    /// Which line of the notes starts at the character `from`.
+    fn line_number(&self, from: usize) -> usize {
+        self.st.draft(Field::Notes).chars().take(from).filter(|c| *c == '\n').count()
     }
     /// Draw an app or file picture, or its first letter until it arrives.
     pub fn picture(&self, i: &IconRef, r: Rect) {

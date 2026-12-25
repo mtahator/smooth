@@ -29,6 +29,11 @@ fn brightness_never_controls_a_different_screen() {
     assert_eq!(brightness(&st, ctx).unwrap().level, 0.3);
 }
 
+/// Windows saves power although another mode is chosen.
+fn saver_holds(st: &State) -> bool {
+    st.battery.is_some_and(|b| b.saver) && st.mode.is_some_and(|m| m != Mode::Efficiency)
+}
+
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     let h = match q {
         Quick::Main => {
@@ -38,9 +43,9 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0).min(620.0),
-        Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
+        Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + if saver_holds(st) { 22.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
     };
-    (W, h.min(ctx.h - 24.0))
+    (W, h.min(ctx.h - 90.0))
 }
 
 pub fn draw(ui: &mut Ui, q: Quick) {
@@ -282,6 +287,9 @@ fn power(ui: &mut Ui, mut a: Rect) {
         let items: Vec<_> = [Mode::Efficiency, Mode::Balanced, Mode::Performance].into_iter().map(|x| (mode_name(x).to_string(), x == m, Act::Mode(x))).collect();
         ui.segments(a.cut_top(40.0), &items);
         a.cut_top(12.0);
+        if saver_holds(st) {
+            ui.text(tr("Energy saver is on and comes first"), a.cut_top(22.0).inset(4.0, 0.0), 11.5, 400, c.warn);
+        }
     }
     ui.text(tr("Plan"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
     for p in &st.plans {

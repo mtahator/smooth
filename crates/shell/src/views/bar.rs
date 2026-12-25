@@ -5,10 +5,10 @@ use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, Island};
+use smooth_core::config::{Ai, Count, Detail, Edge, Island};
 use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
-use smooth_core::i18n::{plural, tr, weekday_short};
+use smooth_core::i18n::{long_date, plural, tr, weekday_short};
 use smooth_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
@@ -58,10 +58,19 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
     let h = if i == Island::Pill { pill_height(st) } else { H };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
-    island(&mut f, st, ctx, i);
+    for (n, m) in st.cfg.bar.group_of(i).into_iter().enumerate() {
+        f.x += if n > 0 { 1.0 } else { 0.0 };
+        island(&mut f, st, ctx, m);
+    }
     (f.x.ceil(), h)
 }
 fn pill_height(st: &State) -> f32 {
+    if st.arrange {
+        return PILL_H;
+    }
+    if opened(st) {
+        return 88.0;
+    }
     match st.pill() {
         Pill::Toast => 62.0,
         _ => PILL_H,
@@ -70,16 +79,122 @@ fn pill_height(st: &State) -> f32 {
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
     let sh = ui.p.shared();
-    if let Some(whole) = whole(st, i) {
-        let a = ui.p.area();
-        let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
-        s.alt = Act::Open(What::Menu(Menu::Bar));
-        s.detail = detail(st, i);
-        s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
-        // Without words on it, it says them when pointed at.
-        s.tip = (i == Island::Ai && st.cfg.ai.detail == Detail::Rings).then(|| s.detail.clone());
+    let group = st.cfg.bar.group_of(i);
+    let mut x = 0.0;
+    for (n, &m) in group.iter().enumerate() {
+        if n > 0 {
+            // The keys of the system stand together without lines between them.
+            if !(m.part() && group[n - 1].part()) {
+                ui.p.fill(rect(x, h * 0.28, 1.0, h * 0.44), 0.0, c.line);
+            }
+            x += 1.0;
+        }
+        let mut measure = Flow { ui: None, sh, c, x, h };
+        island(&mut measure, st, ctx, m);
+        let w = measure.x - x;
+        if st.arrange && !m.part() && !matches!(m, Island::Pill | Island::Apps) {
+            // While arranging, a click does nothing and the right button says what can be done.
+            let a = if group.len() == 1 { ui.p.area() } else { rect(x, 0.0, w, h) };
+            let s = ui.spot(a, super::settings::island_name(m), a.h / 2.0, Act::Nothing);
+            s.alt = Act::Open(What::Menu(Menu::Module(m)));
+        } else if let Some(whole) = whole(st, m).filter(|_| !st.arrange) {
+            let a = if group.len() == 1 { ui.p.area() } else { rect(x, 0.0, w, h) };
+            let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
+            s.alt = Act::Open(What::Menu(Menu::Bar));
+            s.detail = detail(st, m);
+            s.take = st.shot.map(|s| s.id).filter(|_| m == Island::Pill && st.pill() == Pill::Shot);
+            // Without words on it, it says them when pointed at.
+            s.tip = (m == Island::Ai && st.cfg.ai.detail == Detail::Rings && !small(st, m)).then(|| s.detail.clone());
+        }
+        island(&mut Flow { ui: Some(ui), sh, c, x, h }, st, ctx, m);
+        x += w;
     }
-    island(&mut Flow { ui: Some(ui), sh, c, x: 0.0, h }, st, ctx, i);
+    if st.arrange && i != Island::Pill {
+        // Everything that can be taken hold of is ringed.
+        ui.p.stroke(ui.p.area().inset(1.0, 1.0), h / 2.0 - 1.0, 1.5, c.accent.alpha(0.75));
+    }
+}
+
+/// Which of the islands joined into one is at `x` from its left edge.
+pub fn member(st: &State, sh: &Shared, ctx: Ctx, i: Island, x: f32) -> Island {
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H };
+    let group = st.cfg.bar.group_of(i);
+    for &m in &group {
+        island(&mut f, st, ctx, m);
+        f.x += 1.0;
+        if x < f.x {
+            return m;
+        }
+    }
+    *group.last().unwrap_or(&i)
+}
+/// Resting as a small circle: it opens when pointed at.
+pub fn small(st: &State, i: Island) -> bool {
+    st.cfg.bar.compact && !st.cfg.bar.group_of(i).iter().any(|m| m.fixed()) && !i.fixed() && st.peek != st.cfg.bar.group_of(i).first().copied()
+}
+
+/// The little that a resting island still shows.
+fn seed(f: &mut Flow, st: &State, i: Island) {
+    let c = f.c;
+    let pad = (f.h - 24.0) / 2.0;
+    f.x += pad;
+    f.add(24.0, |ui, r| match i {
+        Island::Memory | Island::Cpu | Island::Disk => {
+            let s = &st.stats;
+            let (v, glyph) = match i {
+                Island::Memory => (if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 }, g::MEMORY),
+                Island::Cpu => (s.cpu, g::CPU),
+                _ => (s.disks.first().filter(|d| d.total > 0).map_or(0.0, |d| 1.0 - d.free as f32 / d.total as f32), g::DISK),
+            };
+            ui.p.ring(r.cx(), r.cy(), 11.0, 2.4, v, load_color(&c, v), c.track);
+            ui.p.icon(glyph, r, 10.0, c.text);
+        }
+        Island::Ai => rings(ui, st, r),
+        Island::Weather => match &st.weather {
+            Some(w) => ui.center(sky_glyph(w.sky, w.day), r, 15.0, 400, c.text),
+            None => ui.p.icon(g::MORE, r, 14.0, c.dim),
+        },
+        Island::Network => ui.p.icon(g::NETWORK, r, 15.0, if st.stats.down > 1024.0 { c.accent } else { c.text }),
+        Island::Github => ui.p.icon(g::CODE, r, 14.0, c.text),
+        Island::ScreenTime => match st.screen.top(Date::of(st.now), 1).into_iter().next() {
+            Some((id, _)) => ui.picture(&IconRef::App(id), r.center(20.0, 20.0)),
+            None => ui.p.icon(g::TIMER, r, 15.0, c.text),
+        },
+        Island::Wallpaper => {
+            let r = r.center(26.0, 26.0);
+            match &st.wallpaper {
+                Some(b) => ui.p.image(b, r, 13.0, 1.0),
+                None => ui.p.fill(r, 13.0, c.track),
+            }
+        }
+        Island::Todo => {
+            let open = st.todos.iter().filter(|t| !t.done).count() + st.ready().len() + st.note_checks().len();
+            if open > 0 {
+                ui.p.fill(r.center(22.0, 22.0), 11.0, c.accent.alpha(0.2));
+                ui.center(&open.min(99).to_string(), r, 12.0, 600, c.accent);
+            } else {
+                ui.p.icon(g::TODO, r, 15.0, c.text);
+            }
+        }
+        _ => {}
+    });
+    f.x += pad;
+}
+
+/// Rings one inside the other, each in the colour of its service. One that has said nothing yet
+/// stays an empty track.
+fn rings(ui: &mut Ui, st: &State, r: Rect) {
+    let (c, cfg) = (ui.c, &st.cfg.ai);
+    let on = services(st);
+    if on.is_empty() {
+        ui.p.ring(r.cx(), r.cy(), 10.6, 2.3, 0.0, c.faint, c.track);
+    }
+    for (i, id) in on.into_iter().enumerate() {
+        let used = st.accounts.iter().find(|p| p.id == id).and_then(|p| p.main(cfg.number, utc(st))).map(|w| w.used / 100.0);
+        let own = service_color(&c, id);
+        let col = used.filter(|v| *v > 0.9).map_or(own, |v| load_color(&c, v));
+        ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, used.map_or(0.0, |v| cfg.shown(v)), col, own.alpha(0.2));
+    }
 }
 
 /// What an island says, in words.
@@ -96,6 +211,8 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Todo => super::plan::summary(st),
+        Island::Weather => st.weather.as_ref().map_or(String::new(), |w| degrees(st, w.temp)),
         _ => String::new(),
     }
 }
@@ -125,6 +242,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
+        Island::Weather => Some((tr("Weather").into(), Act::Toggle(What::Weather))),
         Island::Memory => w("Memory"),
         Island::Cpu => w("Processor"),
         Island::Disk => w("Disks"),
@@ -133,7 +251,8 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Github => w("GitHub"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
-        Island::Status | Island::Apps => None,
+        Island::Todo => Some((tr("Projects").into(), Act::Toggle(What::Plan))),
+        Island::Status | Island::Sound | Island::Battery | Island::Awake | Island::Clock | Island::Apps => None,
     }
 }
 
@@ -228,67 +347,133 @@ pub fn battery_glyph(b: &smooth_platform::power::Battery) -> char {
     }
 }
 
+/// The services that have a ring, from the outside in: those switched on or heard of, in the
+/// arranged order. One sent to the panel or hidden has none.
+pub fn services(st: &State) -> Vec<&'static str> {
+    let ai = &st.cfg.ai;
+    let seats = smooth_core::usage::seats(ai, &st.accounts);
+    let mut on: Vec<&str> = [("claude", ai.claude || st.claude_ready), ("codex", ai.codex), ("antigravity", ai.antigravity)]
+        .into_iter()
+        .filter(|(id, enabled)| match st.accounts.iter().position(|p| p.id == *id) {
+            Some(i) => seats[i] == smooth_core::config::Seat::Bar,
+            None => *enabled,
+        })
+        .map(|x| x.0)
+        .collect();
+    on.sort_by_key(|id| smooth_core::usage::rank(ai, id));
+    on
+}
+/// Each service its own shade of the accent: Codex the palest, Claude the accent itself,
+/// Antigravity the deepest.
+pub fn service_color(c: &Palette, id: &str) -> Color {
+    match id {
+        "codex" => c.accent.mix(c.text, 0.72),
+        "antigravity" => c.accent.mix(if c.dark { Color::BLACK } else { Color::WHITE }, 0.34),
+        _ => c.accent,
+    }
+}
+/// The network, the sound, the battery, staying awake and the clock: a small key each, and one
+/// that looks like a single island when they are joined.
+fn part(f: &mut Flow, st: &State, i: Island) {
+    let group = st.cfg.bar.group_of(i);
+    let mut lead = if group[0] == i { 6.0 } else { 0.0 };
+    let mut trail = if group.last() == Some(&i) { 6.0 } else { 0.0 };
+    let mut measure = Flow { ui: None, sh: f.sh, c: f.c, x: 0.0, h: f.h };
+    face(&mut measure, st, i);
+    // Alone, it is at least round.
+    if group.len() == 1 {
+        let spare = ((f.h - measure.x - 18.0 - lead - trail) / 2.0).max(0.0);
+        (lead, trail) = (lead + spare, trail + spare);
+    }
+    f.gap(lead);
+    let from = f.x;
+    let width = measure.x + 18.0;
+    // The clickable area goes under what is drawn, so reserve it first.
+    let (label, says, act, menu) = match i {
+        Island::Status => (tr("Network"), if st.net.name.is_empty() { tr("Not connected").to_string() } else { st.net.name.clone() }, Act::Toggle(What::Quick(Quick::Main)), Menu::Bar),
+        Island::Sound => (tr("Sound"), percent(st.sound.volume), Act::Toggle(What::Quick(Quick::Main)), Menu::Bar),
+        Island::Battery => (tr("Quick settings"), st.battery.as_ref().map_or(String::new(), |b| format!("{}%", b.percent)), Act::Toggle(What::Quick(Quick::Main)), Menu::Bar),
+        Island::Awake => {
+            let on = st.awake_until.is_some() || st.cfg.general.awake;
+            (tr("Keep awake"), tr(if on { "The PC is kept awake" } else { "The PC may sleep" }).to_string(), Act::Awake((!on).then_some(0)), Menu::Awake)
+        }
+        _ => (tr("Calendar"), smooth_core::i18n::long_date(Date::of(st.now)) + ", " + &st.clock(minutes(st.now)), Act::Toggle(What::Clock), Menu::Bar),
+    };
+    let r = rect(from, 4.0, width, f.h - 8.0);
+    if let Some(ui) = &mut f.ui {
+        let (act, menu) = if st.arrange { (Act::Nothing, Menu::Module(i)) } else { (act, menu) };
+        let s = ui.spot(r, label, 16.0, act);
+        s.alt = Act::Open(What::Menu(menu));
+        s.detail = says;
+    }
+    f.gap(9.0);
+    face(f, st, i);
+    f.gap(9.0 + trail);
+}
+/// What such a key shows.
+fn face(f: &mut Flow, st: &State, i: Island) {
+    let c = f.c;
+    match i {
+        Island::Status => {
+            if !st.in_use.microphone.is_empty() {
+                f.icon(g::MIC, 13.0, c.warn);
+                f.gap(7.0);
+            }
+            if !st.in_use.camera.is_empty() {
+                f.icon(g::CAMERA, 13.0, c.good);
+                f.gap(7.0);
+            }
+            f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
+        }
+        Island::Sound => f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text }),
+        Island::Battery => match &st.battery {
+            Some(b) => {
+                f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
+                f.gap(3.0);
+                f.sized(&format!("{}%", b.percent), "88%", 12.5, 400, c.dim);
+            }
+            // A machine without one runs from the socket.
+            None => f.icon(g::POWER, 14.0, c.faint),
+        },
+        Island::Awake => {
+            let left = st.awake_until.map(|t| ((t - st.now).max(0) + 59) / 60);
+            let on = left.is_some() || st.cfg.general.awake;
+            f.icon(g::CAFE, 15.0, if on { c.warn } else { c.faint });
+            if let Some(m) = left {
+                f.gap(5.0);
+                f.text(&format!("{m} min"), 12.0, 600, c.warn);
+            }
+        }
+        _ => {
+            let day = Date::of(st.now);
+            f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
+            f.gap(7.0);
+            f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
+        }
+    }
+}
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
+    if small(st, i) {
+        return seed(f, st, i);
+    }
     match i {
         Island::Pill => return pill(f, st),
         Island::Apps => return apps(f, st, ctx),
-        Island::Status => {
-            f.gap(6.0);
-            let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
-                let from = f.x;
-                // The clickable area goes under what is drawn, so reserve it first.
-                f.gap(9.0);
-                draw(f);
-                f.gap(9.0);
-                let r = rect(from, 4.0, f.x - from, f.h - 8.0);
-                if let Some(ui) = &mut f.ui {
-                    let s = ui.spot(r, label, 16.0, act);
-                    s.alt = Act::Open(What::Menu(Menu::Bar));
-                    s.detail = detail;
-                }
-            };
-            if let Some(w) = &st.weather {
-                chunk(f, tr("Weather"), degrees(st, w.temp), Act::Toggle(What::Weather), &mut |f| {
-                    f.text(sky_glyph(w.sky, w.day), 14.0, 400, c.text);
-                    f.gap(5.0);
-                    f.text(&degrees(st, w.temp), 13.0, 600, c.text);
-                });
-            }
-            let now = format!("{}, {}", if st.net.name.is_empty() { tr("Not connected") } else { &st.net.name }, percent(st.sound.volume));
-            chunk(f, tr("Quick settings"), now, Act::Toggle(What::Quick(Quick::Main)), &mut |f| {
-                if !st.in_use.microphone.is_empty() {
-                    f.icon(g::MIC, 13.0, c.warn);
-                    f.gap(7.0);
-                }
-                if !st.in_use.camera.is_empty() {
-                    f.icon(g::CAMERA, 13.0, c.good);
-                    f.gap(7.0);
-                }
-                f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim });
-                f.gap(8.0);
-                f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text });
-                if let Some(b) = &st.battery {
-                    f.gap(8.0);
-                    f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
-                    f.gap(3.0);
-                    f.sized(&format!("{}%", b.percent), "88%", 12.5, 400, c.dim);
-                }
-            });
-            let now = smooth_core::i18n::long_date(day) + ", " + &st.clock(minutes(st.now));
-            chunk(f, tr("Home"), now, Act::Toggle(What::Home), &mut |f| {
-                f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
-                f.gap(7.0);
-                f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
-            });
-            f.gap(6.0);
-            return;
-        }
+        _ if i.part() => return part(f, st, i),
         _ => {}
     }
     f.gap(10.0);
     match i {
+        Island::Weather => match &st.weather {
+            Some(w) => {
+                f.text(sky_glyph(w.sky, w.day), 15.0, 400, c.text);
+                f.gap(7.0);
+                f.text(&degrees(st, w.temp), 13.0, 600, c.text);
+            }
+            None => f.text(tr("Weather"), 12.5, 400, c.dim),
+        },
         Island::Memory => {
             let s = &st.stats;
             let v = if s.mem_total > 0 { s.mem_used as f32 / s.mem_total as f32 } else { 0.0 };
@@ -332,16 +517,22 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Ai => {
             let mut any = false;
             let cfg = &st.cfg.ai;
-            if cfg.detail == Detail::Rings && on_bar(st).next().is_some() {
-                // One small thing, quiet until a limit is nearly used up. The rest is a click away.
-                f.x = (f.h - 24.0) / 2.0;
-                f.add(24.0, |ui, r| {
-                    for (i, (_, w)) in on_bar(st).take(3).enumerate() {
-                        let v = w.used / 100.0;
-                        ui.p.ring(r.cx(), r.cy(), 10.6 - 3.7 * i as f32, 2.3, cfg.shown(v), if v > 0.8 { load_color(&c, v) } else { c.dim }, load_track(&c, v));
-                    }
-                });
+            if cfg.detail == Detail::Rings {
                 f.x += (f.h - 24.0) / 2.0;
+                f.add(24.0, |ui, r| rings(ui, st, r));
+                f.x += (f.h - 24.0) / 2.0;
+                // Opened for the pointer, it says how much each one has.
+                if st.cfg.bar.compact && !small(st, i) {
+                    for id in services(st) {
+                        let used = st.accounts.iter().find(|p| p.id == id).and_then(|p| p.main(cfg.number, utc(st))).map(|w| w.used / 100.0);
+                        f.gap(3.0);
+                        f.add(7.0, |ui, r| ui.p.fill(r.center(7.0, 7.0), 3.5, service_color(&c, id)));
+                        f.gap(5.0);
+                        f.sized(&used.map_or("–".into(), |v| percent(cfg.shown(v))), "88%", 13.0, 600, c.text);
+                        f.gap(6.0);
+                    }
+                    f.gap(6.0);
+                }
                 return;
             }
             for (p, w) in on_bar(st) {
@@ -386,7 +577,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             f.text(&span(st.screen.total(day)), 13.0, 600, c.text);
         }
         Island::Wallpaper => {
-            f.x = 5.0;
+            f.x += 5.0;
             f.add(74.0, |ui, r| {
                 let r = r.inset(0.0, 5.0);
                 match &st.wallpaper {
@@ -396,6 +587,23 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             });
             f.gap(5.0);
             return;
+        }
+        Island::Todo => {
+            // What is still to do, and how far the projects under way are.
+            let open = st.todos.iter().filter(|t| !t.done).count() + st.ready().len() + st.note_checks().len();
+            let under: Vec<_> = st.plan.projects.iter().filter(|p| !p.tasks.is_empty() && p.done() < p.tasks.len()).collect();
+            f.icon(g::TODO, 15.0, c.text);
+            f.gap(6.0);
+            f.text(&open.to_string(), 13.0, 600, if open > 0 { c.text } else { c.dim });
+            if !under.is_empty() {
+                let done: usize = under.iter().map(|p| p.done()).sum();
+                let all: usize = under.iter().map(|p| p.count()).sum();
+                let v = done as f32 / all as f32;
+                f.gap(10.0);
+                f.add(18.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 7.5, 2.8, v, c.accent, c.track));
+                f.gap(5.0);
+                f.sized(&percent(v), "88%", 12.5, 600, c.text);
+            }
         }
         _ => {}
     }
@@ -507,9 +715,81 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
+/// Has the pill at the top opened for the pointer?
+fn opened(st: &State) -> bool {
+    !st.arrange && st.peek == Some(Island::Pill) && matches!(st.pill(), Pill::Idle | Pill::Next(_)) && st.cfg.bar.side(Island::Pill) == Edge::Top
+}
+
+/// While the bar is arranged the pill says how, adds what is missing and ends it.
+fn arranging(f: &mut Flow) {
+    let c = f.c;
+    let says = tr("Drag to move, drop onto another to join");
+    f.gap(16.0);
+    let wide = f.sh.measure(says, 12.5, 400, None).0.ceil() + 2.0;
+    f.add(wide, |ui, r| ui.text(says, r, 12.5, 400, c.dim));
+    f.gap(14.0);
+    f.add(72.0, |ui, r| ui.button(r.center(72.0, 28.0), Some(g::ADD), tr("Add"), Kind::Normal, Act::Open(What::Menu(Menu::Add))).glow = Some(14.0));
+    f.gap(6.0);
+    f.add(68.0, |ui, r| ui.button(r.center(68.0, 28.0), None, tr("Done"), Kind::Primary, Act::Arrange(false)).glow = Some(14.0));
+    f.gap(8.0);
+}
+
+/// The opened island: who and when on the left, what is going on on the right.
+fn island_card(f: &mut Flow, st: &State) {
+    let c = f.c;
+    f.gap(24.0);
+    let day = Date::of(st.now);
+    let hello = greeting(st);
+    let wide = f.sh.measure(&hello, 18.0, 600, None).0.ceil().clamp(200.0, 300.0) + 2.0;
+    f.add(wide, |ui, r| {
+        ui.text(&hello, rect(r.x, 14.0, r.w, 24.0), 18.0, 600, c.text);
+        ui.text(&long_date(day), rect(r.x, 40.0, r.w, 18.0), 12.5, 400, c.dim);
+        if let Some(w) = &st.weather {
+            ui.text(sky_glyph(w.sky, w.day), rect(r.x, 60.0, 18.0, 18.0), 13.0, 400, c.text);
+            ui.text(&format!("{}  {}", degrees(st, w.temp), super::widgets::sky_name(w.sky)), rect(r.x + 22.0, 60.0, r.w - 22.0, 18.0), 12.5, 400, c.dim);
+        }
+    });
+    f.gap(20.0);
+    f.add(1.0, |ui, r| ui.p.fill(rect(r.x, 18.0, 1.0, r.h - 36.0), 0.0, c.line));
+    f.gap(20.0);
+    f.add(200.0, |ui, r| {
+        // What is being done now; else what comes next; else what waits.
+        let (head, main, ink, foot) = if let Some(w) = st.work.active() {
+            let time = super::work::length(w.seconds(st.now_secs()));
+            (tr("Work"), w.name.clone(), c.text, time)
+        } else if let Some(e) = st.agenda(day).into_iter().find(|e| e.0 > st.now) {
+            (tr("Coming up"), e.2.clone(), c.text, st.clock(minutes(e.0)))
+        } else {
+            let open = st.todos.iter().filter(|t| !t.done).count() + st.ready().len() + st.note_checks().len();
+            let first = st.todos.iter().find(|t| !t.done).map(|t| t.text.clone()).unwrap_or_else(|| tr("All done").into());
+            (tr("To do"), first, c.text, open.to_string())
+        };
+        ui.text(head, rect(r.x, 16.0, r.w, 16.0), 11.5, 600, c.accent);
+        ui.text(&main, rect(r.x, 34.0, r.w, 20.0), 13.5, 600, ink);
+        ui.text(&foot, rect(r.x, 56.0, r.w, 20.0), 12.5, 400, c.dim);
+    });
+    f.gap(24.0);
+}
+
 fn pill(f: &mut Flow, st: &State) {
     let c = f.c;
+    if st.arrange {
+        return arranging(f);
+    }
     match st.pill() {
+        Pill::Idle | Pill::Next(_) if opened(st) => island_card(f, st),
+        Pill::Idle if st.cfg.bar.side(Island::Pill) == Edge::Top && st.work.active().is_some_and(|w| w.running()) => {
+            // Work under way shows like a live activity.
+            let Some(w) = st.work.active() else { return };
+            f.gap(18.0);
+            f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 4.0, c.accent));
+            f.gap(10.0);
+            f.sized(&super::work::length(w.seconds(st.now_secs())), "88:88:88", 13.5, 600, c.accent);
+            f.gap(10.0);
+            let wide = f.sh.measure(&w.name, 13.0, 400, None).0.ceil().min(180.0) + 2.0;
+            f.add(wide, |ui, r| ui.text(&w.name, r, 13.0, 400, c.text));
+            f.gap(18.0);
+        }
         Pill::Idle => {
             f.gap(18.0);
             f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));

@@ -49,11 +49,18 @@ impl App {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
                 } else {
-                    let from = matches!(w, What::Widget(smooth_core::config::Island::Apps)).then_some(at.from);
+                    // These stand right above the button that was pressed.
+                    let from = matches!(w, What::Widget(smooth_core::config::Island::Apps) | What::Clock).then_some(at.from);
                     self.open(w, Some(at.monitor), from)
                 }
             }
             Act::Close => self.close(true),
+            Act::Arrange(on) => {
+                self.close(false);
+                (self.st.arrange, self.st.peek) = (on, None);
+                self.dirty |= topic::VIEW;
+                self.aside();
+            }
 
             Act::App(id) => self.app(&id),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
@@ -222,7 +229,168 @@ impl App {
                 }
             }
 
+            Act::PlanOpen(p) => {
+                self.set_field(None);
+                (self.st.plan_at, self.st.plan_pick, self.st.plan_sure) = (p, None, false);
+                self.load_note();
+                self.dirty |= topic::VIEW;
+            }
+            Act::PlanPick(t) => {
+                self.set_field(None);
+                (self.st.plan_pick, self.st.plan_sure) = (t, false);
+                self.load_note();
+                self.dirty |= topic::VIEW;
+            }
+            Act::PlanTab(t) => {
+                self.set_field(None);
+                (self.st.plan_tab, self.st.plan_sure) = (t, false);
+                self.load_note();
+                self.dirty |= topic::VIEW;
+            }
+            Act::PlanFull => {
+                self.st.plan_full ^= true;
+                self.dirty |= topic::VIEW;
+            }
+            Act::PlanShift(t, by) => self.retime(t, by.into(), 0),
+            Act::PlanStretch(t, by) => self.retime(t, 0, by.into()),
+            // Pressed with the keyboard it only opens the details.
+            Act::PlanBar(t, _) => self.act(Act::PlanPick(Some(t)), at),
+            Act::PlanShow(project, task) => {
+                self.act(Act::Open(What::Plan), at);
+                (self.st.plan_at, self.st.plan_pick) = (Some(project), Some(task));
+                self.load_note();
+                self.dirty |= topic::VIEW;
+            }
+            Act::StepDone(project, task) => {
+                let today = self.st.today();
+                if self.st.plan.finish(project, task, true, today) {
+                    self.plan_changed();
+                }
+            }
+            Act::NoteCheck(line) => {
+                let t = self.st.drafts.entry(Field::Notes).or_default();
+                t.text = smooth_core::markdown::toggle(&t.text, line);
+                self.keep_note();
+                self.dirty |= topic::EDIT | topic::VIEW;
+            }
+            Act::NoteTick(project, task, line) => {
+                let Some(text) = self.st.plan.note(project, task).map(|t| smooth_core::markdown::toggle(t, line)) else { return };
+                if self.st.plan.set_note(project, task, &text) {
+                    if self.st.note_of == Some((project, task)) {
+                        self.load_note();
+                    }
+                    self.plan_changed();
+                }
+            }
+            Act::Nothing => {}
+            Act::WorkPause => {
+                if self.st.work.pause(smooth_platform::util::local_now()) {
+                    self.work_changed();
+                }
+            }
+            Act::WorkResume => {
+                if self.st.work.resume(smooth_platform::util::local_now()) {
+                    self.work_changed();
+                }
+            }
+            Act::WorkStop => {
+                if self.st.work.stop(smooth_platform::util::local_now()) {
+                    self.work_changed();
+                }
+            }
+            Act::WorkBreak(m) | Act::WorkStopIn(m) => {
+                let now = smooth_platform::util::local_now();
+                let then = if matches!(a, Act::WorkBreak(_)) {
+                    self.st.work.pause(now);
+                    smooth_core::track::Then::Resume
+                } else {
+                    smooth_core::track::Then::Stop
+                };
+                self.st.work.until = Some((now + m as i64 * 60, then));
+                self.timer((m * 60) as _, false);
+                self.work_changed();
+            }
+            Act::WorkAgain(id) => {
+                if self.st.work.again(id, smooth_platform::util::local_now()) {
+                    self.work_changed();
+                }
+            }
+            Act::WorkDelete(id) => {
+                self.st.work.delete(id);
+                self.work_changed();
+            }
+            Act::WorkExport => {
+                let path = crate::app::file("work.csv");
+                let csv = self.st.work.csv(smooth_platform::util::local_now());
+                if !self.run.hands_off && smooth_core::store::write_atomic(&path, csv.as_bytes()).is_ok() {
+                    self.act(Act::Url(path.to_string_lossy().into_owned()), at);
+                }
+            }
+            Act::PlanFold(t) => {
+                if !self.st.plan_closed.remove(&t) {
+                    self.st.plan_closed.insert(t);
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::ProjectDelete => {
+                if std::mem::replace(&mut self.st.plan_sure, true) {
+                    if let Some(id) = self.st.plan_at.take() {
+                        self.st.plan.projects.retain(|p| p.id != id);
+                    }
+                    (self.st.plan_pick, self.st.plan_sure) = (None, false);
+                    self.plan_changed();
+                } else {
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Act::TaskDone(t) => {
+                if let Some(p) = self.st.plan_at {
+                    let done = self.st.plan.project(p).and_then(|p| p.task(t)).is_some_and(|t| t.done_on.is_none());
+                    let today = self.st.today();
+                    self.st.plan.finish(p, t, done, today);
+                    self.plan_changed();
+                }
+            }
+            Act::TaskDoing(t) => {
+                if let Some(x) = self.st.plan_at.and_then(|p| self.st.plan.project_mut(p)).and_then(|p| p.tasks.iter_mut().find(|x| x.id == t)) {
+                    x.doing ^= true;
+                    self.plan_changed();
+                }
+            }
+            Act::TaskDelete(t) => {
+                if let Some(p) = self.st.plan_at {
+                    let today = self.st.today();
+                    self.st.plan.remove_task(p, t, today);
+                    self.st.plan_pick = self.st.plan_pick.filter(|x| self.st.plan.project(p).is_some_and(|p| p.task(*x).is_some()));
+                    self.load_note();
+                    self.plan_changed();
+                }
+            }
+            Act::TaskLink(t) => {
+                if let (Some(p), Some(first)) = (self.st.plan_at, self.st.plan_pick) {
+                    self.st.plan.link(p, first, t);
+                    self.plan_changed();
+                }
+            }
+            Act::TodoToProject(i) => {
+                if i < self.st.todos.len() {
+                    let t = self.st.todos.remove(i);
+                    self.st.plan_at = Some(self.st.plan.add_project(&t.text, None));
+                    self.st.plan_pick = None;
+                    self.todos_changed();
+                    self.plan_changed();
+                }
+            }
+            Act::Pick(day, start, title) => {
+                self.st.picked = Some((day, start, title));
+                self.dirty |= topic::VIEW;
+            }
+            Act::Unpick => {
+                self.st.picked = None;
+                self.dirty |= topic::VIEW;
+            }
             Act::Day(d) => {
+                self.st.picked = None;
                 self.st.day = d;
                 self.dirty |= topic::VIEW;
             }
@@ -298,10 +466,15 @@ impl App {
                 self.dirty |= topic::SOUND;
             }
             Act::Mode(m) => {
-                power::set_mode(m);
-                self.st.mode = power::mode();
+                if power::set_mode(m) {
+                    self.st.mode = Some(m);
+                } else {
+                    self.say(tr("Windows did not allow it"), "");
+                    self.st.mode = power::mode();
+                }
                 self.dirty |= topic::POWER;
             }
+            Act::Awake(minutes) => self.keep_awake(minutes),
             Act::Plan(id) => {
                 power::set_plan(id);
                 self.st.plans = power::plans();
@@ -317,7 +490,14 @@ impl App {
                 }
                 self.tray_icon(i, at, if again { tray::Click::Double } else { tray::Click::Left });
             }
-            Act::TrayMenu(i) => self.tray_icon(i, at, tray::Click::Right),
+            Act::TrayMenu(i) => {
+                // Their menu must not open under our glass.
+                self.close(false);
+                if !self.run.hands_off {
+                    util::earn_foreground();
+                }
+                self.tray_icon(i, at, tray::Click::Right);
+            }
 
             Act::Wallpaper(p) => util::thread("set wallpaper", move || {
                 wallpaper::set(&p);
@@ -368,6 +548,14 @@ impl App {
                     Err(e) => self.say(tr("That did not work"), &e),
                 }
                 self.st.claude_ready = crate::install::claude_ready();
+                self.dirty |= topic::VIEW | topic::LIMITS;
+            }
+            Act::ClaudeSignIn => {
+                match crate::quota::claude_sign_in() {
+                    Ok(()) => self.set(|c| c.ai.claude = true),
+                    Err(e) => self.say(tr("That did not work"), tr(e)),
+                }
+                self.after(Tick::Limits, 0);
                 self.dirty |= topic::VIEW | topic::LIMITS;
             }
             Act::LookForUpdate => self.look_for_update(),
@@ -436,7 +624,18 @@ impl App {
             apps::launch(&id, admin);
         });
     }
-    fn timer(&mut self, secs: i64, focus: bool) {
+    /// For so many minutes, until told otherwise with 0, or no longer with none.
+    pub fn keep_awake(&mut self, minutes: Option<i64>) {
+        self.cancel(Tick::Awake);
+        self.st.awake_until = None;
+        if let Some(m) = minutes.filter(|m| *m > 0) {
+            self.st.awake_until = Some(util::local_now() + m * 60);
+            self.after(Tick::Awake, m as u64 * 60_000);
+        }
+        self.set(|c| c.general.awake = minutes == Some(0));
+        self.stay_awake();
+    }
+    pub fn timer(&mut self, secs: i64, focus: bool) {
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
         self.cancel(Tick::Second);
         self.dirty |= topic::TIMER;
@@ -469,17 +668,83 @@ impl App {
         }
         clipboard::write(self.link_host(), &clipboard::Clip::Text(t.into()))
     }
-    fn todos_changed(&mut self) {
+    pub fn plan_changed(&mut self) {
+        self.unsaved.plan = true;
+        self.after(Tick::Save, 500);
+        self.dirty |= topic::LISTS | topic::VIEW;
+    }
+    pub fn work_shown(&self) -> bool {
+        self.st.plan_at == Some(WORK) && self.panel() == Some(&What::Plan)
+    }
+    pub fn work_changed(&mut self) {
+        self.st.work_now = smooth_platform::util::local_now();
+        self.unsaved.work = true;
+        self.after(Tick::Save, 500);
+        self.cancel(Tick::Second);
+        self.dirty |= topic::LISTS | topic::VIEW;
+    }
+    /// The clock moved: a break may be over, and what is shown counts on.
+    pub fn work_tick(&mut self) {
+        let now = smooth_platform::util::local_now();
+        if self.run.hands_off {
+            return;
+        }
+        self.st.work_now = now;
+        if self.st.work.tick(now) {
+            self.work_changed();
+        } else if self.work_shown() {
+            self.dirty |= topic::LISTS | topic::VIEW;
+        }
+    }
+    pub fn todos_changed(&mut self) {
         self.unsaved.todos = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::LISTS;
     }
-    fn events_changed(&mut self) {
+    pub fn events_changed(&mut self) {
         self.unsaved.own = true;
         self.after(Tick::Save, 500);
         self.dirty |= topic::AGENDA;
     }
 
+    /// Put the notes of what is on show into the field.
+    pub fn load_note(&mut self) {
+        let of = self.st.plan_at.filter(|p| *p != BOARD).map(|p| (p, self.st.plan_pick));
+        let text = of.and_then(|(p, t)| self.st.plan.note(p, t));
+        self.st.note_of = of.filter(|_| text.is_some());
+        let text = text.unwrap_or("").to_string();
+        self.st.drafts.insert(Field::Notes, TextBox::new(&text));
+        let name = of.and_then(|(p, t)| Some(self.st.plan.project(p)?.task(t?)?.title.clone())).unwrap_or_default();
+        self.st.drafts.insert(Field::Rename, TextBox::new(&name));
+        self.st.note_top.set(0);
+        self.st.note_seen.set(usize::MAX);
+    }
+    fn retime(&mut self, task: u64, shift: i64, stretch: i64) {
+        let today = self.st.today();
+        if let Some(p) = self.st.plan_at.and_then(|p| self.st.plan.project_mut(p)) {
+            if p.retime(task, shift, stretch, today) {
+                self.plan_changed();
+            }
+        }
+    }
+    /// A new name is kept as it is typed, as long as there is one.
+    pub fn keep_name(&mut self) {
+        let name = self.st.draft(Field::Rename).trim().to_string();
+        let Some((p, Some(t))) = self.st.note_of else { return };
+        let task = self.st.plan.project_mut(p).and_then(|p| p.tasks.iter_mut().find(|x| x.id == t));
+        if let Some(task) = task.filter(|x| !name.is_empty() && x.title != name) {
+            task.title = name;
+            self.plan_changed();
+        }
+    }
+    /// What is typed there is kept at once.
+    pub fn keep_note(&mut self) {
+        let Some((p, t)) = self.st.note_of else { return };
+        let text = self.st.draft(Field::Notes).to_string();
+        if self.st.plan.set_note(p, t, &text) {
+            self.plan_changed();
+        }
+    }
     /// Enter in a field, or the button next to it.
     pub fn submit(&mut self, f: Field) {
         let text = self.st.draft(f).trim().to_string();
@@ -489,6 +754,57 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips => {}
+            Field::Rename => self.set_field(None),
+            Field::Notes => {
+                if !self.note_shorthand('\n') {
+                    self.st.drafts.entry(f).or_default().insert_lines("\n");
+                }
+                self.dirty |= topic::EDIT;
+                self.keep_note();
+            }
+            Field::Work => {
+                if self.st.work.start(&text, smooth_platform::util::local_now()).is_some() {
+                    clear(self);
+                    self.work_changed();
+                }
+            }
+            Field::WorkNote => {
+                if self.st.work.note(&text, smooth_platform::util::local_now()) {
+                    clear(self);
+                    self.work_changed();
+                }
+            }
+            Field::Project | Field::Task => {
+                let today = self.st.today();
+                let Some(e) = quickadd::parse(&text, today) else { return };
+                // Today goes without saying, so it is no date to hold anyone to.
+                let due = (e.day != today).then_some(e.day);
+                if f == Field::Project {
+                    self.st.plan_at = Some(self.st.plan.add_project(&e.title, due));
+                    self.st.plan_pick = None;
+                } else if let Some(p) = self.st.plan_at {
+                    let pick = self.st.plan_pick;
+                    if self.st.plan_tab == PlanTab::Flow {
+                        // In the chart a new step comes after the picked one, beside it in the tree.
+                        let parent = pick.and_then(|i| self.st.plan.project(p)?.task(i)?.parent);
+                        let new = self.st.plan.add_part(p, parent, &e.title, due, today);
+                        if let (Some(first), Some(new)) = (pick, new) {
+                            self.st.plan.link(p, first, new);
+                            // One step after another is written down as a chain.
+                            self.st.plan_pick = Some(new);
+                        }
+                    } else {
+                        // In the tree it becomes a part of the picked one, which stays picked for the next.
+                        self.st.plan.add_part(p, pick, &e.title, due, today);
+                        if let Some(i) = pick {
+                            self.st.plan_closed.remove(&i);
+                        }
+                    }
+                }
+                self.load_note();
+                self.plan_changed();
+                clear(self);
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 let Some(e) = quickadd::parse(&text, today) else { return };

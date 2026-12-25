@@ -37,6 +37,10 @@ pub enum What {
     Quick(Quick),
     Widget(Island),
     Weather,
+    /// To-dos and projects.
+    Plan,
+    /// The time and one day of the calendar.
+    Clock,
     /// The windows of one app.
     Windows(String),
     /// One of them, taken from there by the pointer.
@@ -65,9 +69,13 @@ pub enum Menu {
     File(String),
     Bar,
     Power,
+    Awake,
+    /// One part of the bar while it is arranged, and the parts that are not on it.
+    Module(Island),
+    Add,
     Stash(u64),
-    /// A program that may have nothing but its icon in the notification area.
-    Tray(u32),
+    /// An icon of the notification area: its window and number there.
+    Tray(isize, u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,11 +104,40 @@ pub enum Tab {
     Notes,
 }
 
+/// Under this number stands the board with all projects.
+pub const BOARD: u64 = 0;
+/// And under this one what is being done now.
+pub const WORK: u64 = u64::MAX;
+
+/// Where a bar of the chart is taken hold of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarPart {
+    Start,
+    Whole,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlanTab {
+    Tree,
+    Gantt,
+    Flow,
+    Notes,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Search,
     Todo,
     Agenda,
+    Project,
+    /// The name of the picked step.
+    Rename,
+    Work,
+    WorkNote,
+    /// The notes of a project or a step: several lines.
+    Notes,
+    Task,
     Timer,
     WifiPassword,
     Town,
@@ -122,6 +159,13 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    EdgeGap,
+    SideGap,
+    TopGap,
+    Shade,
+    Shadow,
+    ShadowSize,
+    ShadowDrop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +187,8 @@ pub enum Act {
     Open(What),
     Toggle(What),
     Close,
+    /// Start arranging the bar, or stop.
+    Arrange(bool),
     App(String),
     Windows(String),
     Launch(String),
@@ -185,6 +231,42 @@ pub enum Act {
     CopyCode,
     Day(Date),
     Month,
+    /// Show what is known about an event: its day, start and title.
+    Pick(Date, i64, String),
+    Unpick,
+    PlanOpen(Option<u64>),
+    PlanFull,
+    PlanFold(u64),
+    /// Open the projects at this step of this project.
+    PlanShow(u64, u64),
+    /// A step ticked off from outside its project.
+    StepDone(u64, u64),
+    Nothing,
+    WorkPause,
+    WorkResume,
+    WorkStop,
+    /// Pause, and go on by itself after so many minutes.
+    WorkBreak(u32),
+    WorkStopIn(u32),
+    WorkAgain(u64),
+    WorkDelete(u64),
+    WorkExport,
+    /// Tick the box on a line of the notes on show.
+    NoteCheck(usize),
+    /// Tick a box written in the notes of a project, or of one of its steps.
+    NoteTick(u64, Option<u64>, usize),
+    PlanBar(u64, BarPart),
+    PlanShift(u64, i32),
+    PlanStretch(u64, i32),
+    PlanPick(Option<u64>),
+    PlanTab(PlanTab),
+    ProjectDelete,
+    TaskDone(u64),
+    TaskDoing(u64),
+    TaskDelete(u64),
+    /// Let this step come after the picked one, or no longer.
+    TaskLink(u64),
+    TodoToProject(usize),
     EventDelete(usize),
     Field(Field),
     Submit(Field),
@@ -199,6 +281,8 @@ pub enum Act {
     Mute,
     MuteApp(String, bool),
     Mode(os::power::Mode),
+    /// Keep the PC awake: for so many minutes, 0 until switched off; `None` stops.
+    Awake(Option<i64>),
     Plan(u128),
     Tray(usize),
     TrayMenu(usize),
@@ -211,6 +295,8 @@ pub enum Act {
     Set(Change),
     Autostart(bool),
     ClaudeSetup,
+    /// Read the Claude account's limits, signing Claude Code in first if need be.
+    ClaudeSignIn,
     /// Ask for a new version now.
     LookForUpdate,
     Update,
@@ -337,6 +423,11 @@ pub struct State {
     pub accent: Color,
     /// Local time in seconds.
     pub now: i64,
+    /// What is being worked on, and the second it was last counted at.
+    pub work: smooth_core::track::Track,
+    pub work_now: i64,
+    /// The island the pointer has opened.
+    pub peek: Option<smooth_core::config::Island>,
     pub user: String,
 
     pub apps: Vec<os::apps::App>,
@@ -383,6 +474,32 @@ pub struct State {
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
     pub events: Vec<Event>,
+    /// Addresses of calendars that could never be fetched.
+    pub unread_calendars: Vec<String>,
+    /// Kept awake for a while: when that ends, in local time.
+    pub awake_until: Option<i64>,
+    /// The event the clock shows in full.
+    pub picked: Option<(Date, i64, String)>,
+    pub plan: smooth_core::plan::Plan,
+    /// The project on show and the step picked in it.
+    pub plan_at: Option<u64>,
+    pub plan_pick: Option<u64>,
+    pub plan_tab: PlanTab,
+    /// The projects fill the screen.
+    pub plan_full: bool,
+    /// The bar is being arranged: parts move, clicks do nothing.
+    pub arrange: bool,
+    /// The days of the chart stand still while one of its bars is dragged.
+    pub gantt_hold: Option<(smooth_core::date::Date, i64)>,
+    /// Steps whose parts are folded away.
+    pub plan_closed: std::collections::HashSet<u64>,
+    /// Whose notes are in the field, and the first line of them in sight.
+    pub note_of: Option<(u64, Option<u64>)>,
+    pub note_top: std::cell::Cell<usize>,
+    /// Where the caret was when the notes were last drawn, to follow it only when it moves.
+    pub note_seen: std::cell::Cell<usize>,
+    /// Deleting the project has been asked for once.
+    pub plan_sure: bool,
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
     pub stash: Stash,
@@ -416,7 +533,33 @@ pub struct State {
     pub autostart: bool,
 }
 
+/// The colours that go with these looks.
+pub fn palette(dark: bool, accent: Color, look: &smooth_core::config::Look) -> Palette {
+    let mut p = Palette::new(dark, accent, look.tint);
+    if look.glass == smooth_core::config::Glass::Frost {
+        p = p.frosted(look.tint);
+    }
+    p.dyed(Color::parse(&look.glass_color), look.shade)
+}
+
 impl State {
+    /// Is this one of the black islands at the top?
+    pub fn black(&self, what: &What) -> bool {
+        matches!(what, What::Island(i) if self.cfg.bar.black_top && self.cfg.bar.side(*i) == smooth_core::config::Edge::Top)
+    }
+    /// The colours of one view.
+    pub fn pal_of(&self, what: &What) -> Palette {
+        if self.black(what) {
+            Palette::island(self.pal.accent)
+        } else {
+            let mut p = self.pal;
+            // A page of text over clear glass needs more of the tint than an island does.
+            if self.cfg.look.glass == smooth_core::config::Glass::Frost && !matches!(what, What::Island(_)) {
+                p.tint = (p.tint.0.alpha(p.tint.0.a.max(0.9)), p.tint.1.alpha(p.tint.1.a.max(0.92)));
+            }
+            p
+        }
+    }
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
@@ -449,6 +592,24 @@ impl State {
             screens: vec![],
             mode: None,
             plans: vec![],
+            unread_calendars: vec![],
+            awake_until: None,
+            picked: None,
+            plan: Default::default(),
+            plan_at: None,
+            plan_pick: None,
+            plan_tab: PlanTab::Tree,
+            plan_full: false,
+            arrange: false,
+            plan_closed: Default::default(),
+            gantt_hold: None,
+            note_of: None,
+            note_top: Default::default(),
+            note_seen: Default::default(),
+            work: Default::default(),
+            work_now: 0,
+            peek: None,
+            plan_sure: false,
             in_use: Default::default(),
             stats: Default::default(),
             cpu: Default::default(),
@@ -506,6 +667,28 @@ impl State {
     }
     pub fn clock(&self, minutes: i64) -> String {
         smooth_core::date::clock(minutes, self.h24())
+    }
+    /// The steps of projects that can be taken now, those under way first, then by their dates:
+    /// the project, the step, its name and the project's.
+    pub fn ready(&self) -> Vec<(u64, u64, &str, &str)> {
+        let mut all: Vec<_> = self.plan.projects.iter().flat_map(|p| p.leaves().filter(|t| t.done_on.is_none() && p.waits(t).is_empty()).map(move |t| (p, t))).collect();
+        all.sort_by_key(|(_, t)| (!t.doing, t.due.map_or(i64::MAX, |d| d.days())));
+        all.into_iter().map(|(p, t)| (p.id, t.id, t.title.as_str(), p.name.as_str())).collect()
+    }
+    /// The boxes still to tick in the notes of the projects and their steps: whose notes, the
+    /// line, what it says and the project's name.
+    pub fn note_checks(&self) -> Vec<(u64, Option<u64>, usize, String, &str)> {
+        let mut all = vec![];
+        for p in &self.plan.projects {
+            let notes = std::iter::once((None, p.notes.as_str())).chain(p.tasks.iter().map(|t| (Some(t.id), t.notes.as_str())));
+            for (task, text) in notes.filter(|n| n.1.contains('[')) {
+                all.extend(smooth_core::markdown::checks(text).into_iter().filter(|c| !c.1).map(|c| (p.id, task, c.0, c.2, p.name.as_str())));
+            }
+        }
+        all
+    }
+    pub fn now_secs(&self) -> i64 {
+        self.work_now.max(self.now)
     }
     pub fn draft(&self, f: Field) -> &str {
         self.drafts.get(&f).map_or("", |t| t.text.as_str())
@@ -608,6 +791,11 @@ impl State {
         v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
         v
     }
+    /// The calendar's own account of an entry of the agenda.
+    pub fn event_of(&self, day: Date, start: i64, title: &str) -> Option<&Event> {
+        let (a, b) = (day.at(0), day.add(1).at(0));
+        self.events.iter().find(|e| e.title == title && if e.all_day { e.start < b && e.end.max(e.start + 1) > a } else { e.start == start })
+    }
     pub fn unread(&self) -> usize {
         self.notes.len()
     }
@@ -620,7 +808,7 @@ mod tests {
     fn a_holiday_lasts_all_day() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
         let d = Date::new(2026, 12, 24);
-        st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
+        st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true, ..Default::default() }];
         for day in [d, d.add(1)] {
             let v = st.agenda(day);
             assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));

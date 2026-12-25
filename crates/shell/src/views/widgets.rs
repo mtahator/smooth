@@ -237,7 +237,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
         ui.p.fill_gradient(rect(b.x + b.w * (l - lo) / k, b.y, (b.w * (h - l) / k).max(5.0), 5.0), 2.5, &[(0.0, c.accent), (1.0, c.warn)], true);
     }
 }
-fn sky_name(s: smooth_core::feeds::Sky) -> &'static str {
+pub(super) fn sky_name(s: smooth_core::feeds::Sky) -> &'static str {
     use smooth_core::feeds::Sky::*;
     match s {
         Clear => tr("Clear"),
@@ -305,7 +305,14 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     let mut h = q.cut_top(HEAD).inset(0.0, 1.0);
     h.h = 22.0;
     // The program of that service lends its icon, if it is here.
-    let app = st.apps.iter().find(|a| a.name.eq_ignore_ascii_case(&p.maker)).or_else(|| st.apps.iter().find(|a| a.name.starts_with(&p.maker)));
+    // Codex wears OpenAI's mark, which its own app and ChatGPT carry.
+    let own = |part: &str| st.apps.iter().find(|a| a.id.starts_with(part));
+    let named = || st.apps.iter().find(|a| a.name.eq_ignore_ascii_case(&p.maker)).or_else(|| st.apps.iter().find(|a| a.name.starts_with(&p.maker)));
+    let app = match p.id.as_str() {
+        "codex" => own("OpenAI.Codex_").or_else(|| own("OpenAI.ChatGPT")).or_else(named),
+        "antigravity" => st.apps.iter().find(|a| a.name == "Antigravity").or_else(named),
+        _ => named(),
+    };
     let icon = h.cut_left(22.0);
     match app {
         Some(a) => ui.picture(&IconRef::App(a.id.clone()), icon),
@@ -482,11 +489,10 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool) {
     ui.text(&w.title, h, 12.0, 400, ui.c.text);
     let shot = rect(r.x + 8.0, r.y + 34.0, r.w - 16.0, r.h - 42.0);
     ui.p.fill(shot, 9.0, ui.c.card);
-    if !w.minimized {
-        ui.out.thumbs.push((w.hwnd, shot));
-    } else if let Some(id) = ui.st.owner.get(&w.hwnd) {
+    if let Some(id) = ui.st.owner.get(&w.hwnd).filter(|_| w.minimized) {
         ui.picture(&IconRef::App(id.clone()), shot.center(40.0, 40.0));
     }
+    ui.out.thumbs.push((w.hwnd, shot));
 }
 
 pub fn body(ui: &mut Ui, w: &What) {

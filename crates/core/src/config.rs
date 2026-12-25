@@ -17,6 +17,14 @@ macro_rules! choice {
 
 choice!(Edge { Bottom, Top });
 choice!(
+    /// How much of the calendar the clock shows.
+    CalView { Day, Three, Month }
+);
+choice!(
+    /// What the status island holds; the settings keep their order.
+    Chunk { Weather, System, Awake, Clock }
+);
+choice!(
     /// When the bar leaves by itself.
     Hide { Never, Covered, Always }
 );
@@ -40,7 +48,7 @@ choice!(
     /// Where an AI account is shown.
     Seat { Bar, Panel, Hidden }
 );
-choice!(Glass { Live, Wallpaper, Solid });
+choice!(Glass { Live, Frost, Wallpaper, Solid });
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
@@ -95,14 +103,32 @@ pub enum Island {
     Github,
     ScreenTime,
     Wallpaper,
+    Todo,
+    Weather,
+    Sound,
+    Battery,
+    Awake,
+    Clock,
 }
 
 impl Island {
     pub const ALL: &'static [Island] =
-        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper];
-    /// The pill and the apps are the bar itself; the rest can be switched off.
+        &[Island::Status, Island::Pill, Island::Apps, Island::Memory, Island::Cpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper, Island::Todo, Island::Weather, Island::Sound, Island::Battery, Island::Awake, Island::Clock];
+    /// Whether it can share one island with others.
+    pub fn joinable(self) -> bool {
+        !matches!(self, Island::Pill | Island::Apps)
+    }
+    /// A small key of the system: the network, the sound, the battery, staying awake, the clock.
+    pub fn part(self) -> bool {
+        matches!(self, Island::Status | Island::Sound | Island::Battery | Island::Awake | Island::Clock)
+    }
+    /// Never shrinks to a small circle.
     pub fn fixed(self) -> bool {
-        matches!(self, Island::Pill | Island::Apps | Island::Status)
+        matches!(self, Island::Pill | Island::Apps) || self.part()
+    }
+    /// The pill and the apps are the bar itself; everything else can be taken off it.
+    pub fn removable(self) -> bool {
+        !matches!(self, Island::Pill | Island::Apps)
     }
 }
 
@@ -136,6 +162,13 @@ pub struct General {
     pub clock: Clock,
     pub week_starts_monday: bool,
     pub welcomed: bool,
+    /// Keep the PC from sleeping until switched off.
+    pub awake: bool,
+    /// Let other programs on this PC, an AI assistant above all, ask and change things.
+    pub api: bool,
+    /// While kept awake the screen stays on as well.
+    pub awake_screen: bool,
+    pub cal_view: CalView,
     /// Ask GitHub for new versions.
     pub updates: bool,
 }
@@ -149,29 +182,202 @@ pub struct Look {
     pub tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
+    /// A colour for the glass itself, and how much lighter (to 1) or darker (to -1) it is.
+    pub glass_color: String,
+    pub shade: f32,
     pub font: String,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
     pub marquee: bool,
     pub album_colour: bool,
+    /// 0 (none) – 2 (twice as dark).
+    pub shadow: f32,
+    /// How far the shadow spreads.
+    pub shadow_size: f32,
+    /// How far below its glass the shadow falls.
+    pub shadow_drop: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bar {
     pub edge: Edge,
+    /// Extra room between the bar and the edge of the screen.
+    pub gap: f32,
+    /// Extra room between the ends of a bar and the sides of the screen.
+    pub side_gap: f32,
+    /// How far the bar at the top is from the top; `gap` is for the one at the bottom.
+    pub top_gap: f32,
+    /// The bar at the top is black, like the island of a phone.
+    pub black_top: bool,
     pub order: Vec<Island>,
+    /// Those that are one island together with the one before them.
+    pub joined: Vec<Island>,
+    /// A second bar on the opposite edge, and the islands that live there.
+    pub second: bool,
+    pub other: Vec<Island>,
+    /// Those that stand at the left or the right end of their bar; the rest are in the middle.
+    pub left: Vec<Island>,
+    pub right: Vec<Island>,
+    pub status: Vec<Chunk>,
     pub all_screens: bool,
     pub hide: Hide,
     /// Only while the bar never hides.
     pub reserve_space: bool,
     pub magnify: bool,
     pub labels: bool,
+    /// Islands that can be switched off rest as a small circle and open under the pointer.
+    pub compact: bool,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
+    /// The to-do island has been put on a bar from before there was one.
+    /// A file that says nothing about it is from before; a bar made now already has the island.
+    #[serde(default)]
+    pub todo_added: bool,
+    /// The status island has been taken apart into islands of its own, joined together.
+    #[serde(default)]
+    pub modular: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zone {
+    Left,
+    Middle,
+    Right,
+}
+
+impl Bar {
+    /// A bar from before every part was an island of its own: the same parts, still joined.
+    fn take_apart(&mut self) {
+        use Island::*;
+        let Some(at) = self.order.iter().position(|i| *i == Status) else { return };
+        let mut parts = vec![];
+        for c in &self.status {
+            match c {
+                Chunk::Weather if !self.order.contains(&Weather) => parts.push(Weather),
+                Chunk::Weather => {}
+                Chunk::System => parts.extend([Status, Sound, Battery]),
+                Chunk::Awake => parts.push(Awake),
+                Chunk::Clock => parts.push(Clock),
+            }
+        }
+        if parts.is_empty() {
+            return;
+        }
+        let was_joined = self.joined.contains(&Status);
+        self.order.retain(|i| *i == Status || !parts.contains(i));
+        let at = self.order.iter().position(|i| *i == Status).unwrap_or(at);
+        self.order.splice(at..=at, parts.iter().copied());
+        self.joined.retain(|i| !parts.contains(i));
+        self.joined.extend(parts.iter().copied().skip(if was_joined { 0 } else { 1 }));
+        // Whatever led the status island leads them now.
+        for list in [&mut self.other, &mut self.left, &mut self.right] {
+            if list.contains(&Status) && !list.contains(&parts[0]) {
+                list.push(parts[0]);
+            }
+        }
+    }
+    /// Drop what cannot be joined: unknown ones, the first of the row and neighbours of what stands alone.
+    pub fn tidy(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.joined.retain(|i| seen.insert(*i));
+        let ok: Vec<Island> = self.order.windows(2).filter(|w| w[0].joinable() && w[1].joinable() && self.joined.contains(&w[1])).map(|w| w[1]).collect();
+        self.joined.retain(|i| ok.contains(i));
+    }
+    /// The islands as they stand, each with what has been joined to it.
+    pub fn groups(&self) -> Vec<Vec<Island>> {
+        let mut out: Vec<Vec<Island>> = vec![];
+        for &i in &self.order {
+            match out.last_mut() {
+                Some(g) if self.joined.contains(&i) => g.push(i),
+                _ => out.push(vec![i]),
+            }
+        }
+        out
+    }
+    pub fn group_of(&self, i: Island) -> Vec<Island> {
+        self.groups().into_iter().find(|g| g.contains(&i)).unwrap_or_else(|| vec![i])
+    }
+    /// Put the island of `who`, all of it, before another one, or at the end.
+    pub fn place(&mut self, who: Island, before: Option<Island>) {
+        let group = self.group_of(who);
+        self.order.retain(|i| !group.contains(i));
+        let at = before.and_then(|b| self.order.iter().position(|i| *i == b)).unwrap_or(self.order.len());
+        self.order.splice(at..at, group);
+    }
+    /// How far the bar on that edge stands from it.
+    pub fn gap_at(&self, edge: Edge) -> f32 {
+        match edge {
+            Edge::Bottom => self.gap,
+            Edge::Top => self.top_gap,
+        }
+    }
+    /// The edge an island is on; those joined go with their first.
+    pub fn side(&self, i: Island) -> Edge {
+        match self.edge {
+            e if !self.second || !self.other.contains(&self.group_of(i)[0]) => e,
+            Edge::Bottom => Edge::Top,
+            Edge::Top => Edge::Bottom,
+        }
+    }
+    /// Where along its bar an island stands.
+    pub fn zone(&self, i: Island) -> Zone {
+        let first = self.group_of(i)[0];
+        if self.left.contains(&first) {
+            Zone::Left
+        } else if self.right.contains(&first) {
+            Zone::Right
+        } else {
+            Zone::Middle
+        }
+    }
+    /// Stand it, and all joined to it, somewhere along its bar.
+    pub fn stand(&mut self, i: Island, zone: Zone) {
+        let group = self.group_of(i);
+        self.left.retain(|x| !group.contains(x));
+        self.right.retain(|x| !group.contains(x));
+        match zone {
+            Zone::Left => self.left.extend(group),
+            Zone::Right => self.right.extend(group),
+            Zone::Middle => {}
+        }
+    }
+    /// Make one island of two.
+    pub fn join(&mut self, who: Island, onto: Island) -> bool {
+        let (from, to) = (self.group_of(who), self.group_of(onto));
+        if from.contains(&onto) || !from.iter().chain(&to).all(|i| i.joinable()) {
+            return false;
+        }
+        self.order.retain(|i| !from.contains(i));
+        let at = to.last().and_then(|l| self.order.iter().position(|i| i == l)).map_or(self.order.len(), |p| p + 1);
+        self.joined.extend(from.iter().copied().filter(|i| !self.joined.contains(i)).collect::<Vec<_>>());
+        self.order.splice(at..at, from);
+        true
+    }
+    /// Take one out of the island it shares; it stands right after it.
+    pub fn tear(&mut self, who: Island) -> bool {
+        let group = self.group_of(who);
+        if group.len() < 2 {
+            return false;
+        }
+        // Without its first, the next one leads.
+        if group[0] == who {
+            for list in [&mut self.other, &mut self.left, &mut self.right] {
+                if list.contains(&who) && !list.contains(&group[1]) {
+                    list.push(group[1]);
+                }
+            }
+            self.joined.retain(|i| *i != group[1]);
+        }
+        self.joined.retain(|i| *i != who);
+        self.order.retain(|i| *i != who);
+        let at = group.iter().rev().filter(|i| **i != who).find_map(|l| self.order.iter().position(|i| i == l)).map_or(self.order.len(), |p| p + 1);
+        self.order.insert(at, who);
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -237,6 +443,10 @@ pub struct Ai {
     /// Read what T3 Code knows.
     pub t3: bool,
     pub codex: bool,
+    /// Ask Anthropic with the key Claude Code is signed in with. Off until asked for.
+    pub claude: bool,
+    /// Ask the Antigravity running on this PC, with the key it left for that.
+    pub antigravity: bool,
     /// Files and https addresses with numbers of one's own.
     pub sources: Vec<String>,
     pub number: Number,
@@ -245,6 +455,8 @@ pub struct Ai {
     pub warn: bool,
     /// By account. For the others see `usage::seats`.
     pub accounts: BTreeMap<String, Seat>,
+    /// The order of the accounts, as arranged; in the panel and in the rings, from the outside in.
+    pub order: Vec<String>,
 }
 
 impl Default for General {
@@ -261,6 +473,10 @@ impl Default for General {
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
+            awake: false,
+            api: false,
+            awake_screen: true,
+            cal_view: CalView::Day,
             updates: true,
         }
     }
@@ -272,11 +488,16 @@ impl Default for Look {
             glass: Glass::Live,
             tint: 0.62,
             accent: String::new(),
+            glass_color: String::new(),
+            shade: 0.0,
             font: String::new(),
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
             marquee: true,
             album_colour: true,
+            shadow: 1.0,
+            shadow_size: 34.0,
+            shadow_drop: 6.0,
         }
     }
 }
@@ -285,16 +506,29 @@ impl Default for Bar {
         use Island::*;
         Self {
             edge: Edge::Bottom,
-            order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            gap: 0.0,
+            side_gap: 0.0,
+            top_gap: 0.0,
+            black_top: true,
+            order: vec![Disk, Memory, Cpu, Status, Sound, Battery, Awake, Clock, Pill, Apps, Todo, Ai],
+            joined: vec![Sound, Battery, Awake, Clock],
+            second: false,
+            other: vec![Island::Pill],
+            left: vec![],
+            right: vec![],
+            status: Chunk::ALL.to_vec(),
             all_screens: true,
             hide: Hide::Never,
             reserve_space: true,
             magnify: true,
             labels: true,
+            compact: true,
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
+            todo_added: true,
+            modular: true,
         }
     }
 }
@@ -331,7 +565,7 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self { t3: true, codex: true, claude: false, antigravity: false, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new(), order: vec![] }
     }
 }
 impl Ai {
@@ -381,17 +615,92 @@ impl Config {
     pub fn repair(&mut self) {
         let mut seen = std::collections::HashSet::new();
         self.bar.order.retain(|i| seen.insert(*i));
-        for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Status, 0), (Island::Apps, usize::MAX)] {
+        for (must, at) in [(Island::Pill, self.bar.order.len() / 2), (Island::Apps, usize::MAX)] {
             if !self.bar.order.contains(&must) {
                 self.bar.order.insert(at.min(self.bar.order.len()), must);
             }
         }
-        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        if !std::mem::replace(&mut self.bar.todo_added, true) && !self.bar.order.contains(&Island::Todo) {
+            let after = self.bar.order.iter().position(|i| *i == Island::Apps);
+            self.bar.order.insert(after.map_or(self.bar.order.len(), |i| i + 1), Island::Todo);
+        }
+        if !std::mem::replace(&mut self.bar.modular, true) {
+            self.bar.take_apart();
+        }
+        self.bar.tidy();
+        let mut seen = std::collections::HashSet::new();
+        self.bar.status.retain(|i| seen.insert(*i as u8));
+        for (n, c) in Chunk::ALL.iter().enumerate() {
+            if !self.bar.status.contains(c) {
+                self.bar.status.insert(n.min(self.bar.status.len()), *c);
+            }
+        }
+        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.0, 0.95) } else { 0.62 };
+        let within = |v: f32, least: f32, most: f32, or: f32| if v.is_finite() { v.clamp(least, most) } else { or };
+        self.look.shadow = within(self.look.shadow, 0.0, 2.0, 1.0);
+        self.look.shadow_size = within(self.look.shadow_size, 8.0, 64.0, 34.0);
+        self.look.shadow_drop = within(self.look.shadow_drop, 0.0, 24.0, 6.0);
+        self.bar.gap = within(self.bar.gap, 0.0, 120.0, 0.0);
+        self.bar.side_gap = within(self.bar.side_gap, 0.0, 200.0, 0.0);
+        self.bar.top_gap = within(self.bar.top_gap, 0.0, 120.0, 0.0);
+        self.look.shade = within(self.look.shade, -1.0, 1.0, 0.0);
+        if !self.look.glass_color.is_empty() && Color::parse(&self.look.glass_color).is_none() {
+            self.look.glass_color.clear();
+        }
         if !self.look.accent.is_empty() && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+    }
+    /// The settings another program may see and change: how it looks and behaves, nothing that
+    /// names an address, a file or an account.
+    pub fn exposed(&self) -> serde_json::Value {
+        let all = serde_json::to_value(toml::Value::try_from(self).unwrap_or(toml::Value::Table(Default::default()))).unwrap_or_default();
+        let mut out = serde_json::Map::new();
+        for (section, keys) in EXPOSED {
+            let mut some = serde_json::Map::new();
+            for k in *keys {
+                if let Some(v) = all.get(section).and_then(|s| s.get(k)) {
+                    some.insert((*k).into(), v.clone());
+                }
+            }
+            out.insert((*section).into(), some.into());
+        }
+        out.into()
+    }
+
+    /// These settings with some of the exposed ones changed. All of it or nothing.
+    pub fn patched(&self, patch: &serde_json::Value) -> Result<Config, String> {
+        let mut all = toml::Table::try_from(self).map_err(|e| e.to_string())?;
+        let mut any = false;
+        for (section, values) in patch.as_object().ok_or("expected an object")? {
+            let keys = EXPOSED.iter().find(|x| x.0 == section).map(|x| x.1).ok_or_else(|| format!("no such section: {section}"))?;
+            let table = all.get_mut(section).and_then(|t| t.as_table_mut()).ok_or("no such section")?;
+            for (k, v) in values.as_object().ok_or_else(|| format!("{section} must be an object"))? {
+                if !keys.contains(&k.as_str()) {
+                    return Err(format!("{section}.{k} cannot be changed this way"));
+                }
+                let v = toml::Value::try_from(v).map_err(|_| format!("bad value for {section}.{k}"))?;
+                table.insert(k.clone(), v);
+                any = true;
+            }
+        }
+        if !any {
+            return Err("nothing to change".into());
+        }
+        let mut c: Config = self.clone();
+        fn strict<T: for<'a> Deserialize<'a>>(all: &toml::Table, k: &str) -> Result<T, String> {
+            all.get(k).cloned().ok_or("missing")?.try_into().map_err(|e: toml::de::Error| format!("{k}: {}", e.message()))
+        }
+        c.general = strict(&all, "general")?;
+        c.look = strict(&all, "look")?;
+        c.bar = strict(&all, "bar")?;
+        // A bar written back without this would get the island again.
+        c.bar.todo_added = true;
+        c.bar.modular = true;
+        c.repair();
+        Ok(c)
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };
@@ -407,9 +716,71 @@ impl Config {
     }
 }
 
+/// What `exposed` shows, by section.
+const EXPOSED: &[(&str, &[&str])] = &[
+    ("general", &["language", "size", "clock", "week_starts_monday"]),
+    ("look", &["theme", "glass", "tint", "accent", "glass_color", "shade", "shadow", "shadow_size", "shadow_drop", "style", "speed", "marquee", "album_colour"]),
+    ("bar", &["edge", "gap", "side_gap", "top_gap", "black_top", "hide", "reserve_space", "all_screens", "order", "joined", "second", "other", "left", "right", "status", "compact"]),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_looks_are_changed_from_outside() {
+        let c = Config::default();
+        let new = c.patched(&serde_json::json!({ "look": { "tint": 0.5 }, "bar": { "edge": "top" } })).unwrap();
+        assert_eq!((new.look.tint, new.bar.edge), (0.5, Edge::Top));
+        assert!(c.patched(&serde_json::json!({ "feeds": { "github": "x" } })).is_err());
+        assert!(c.patched(&serde_json::json!({ "general": { "api": true } })).is_err());
+        assert!(c.patched(&serde_json::json!({ "bar": { "edge": "left" } })).is_err());
+        assert_eq!(c.exposed()["look"].as_object().unwrap().len(), EXPOSED[1].1.len());
+    }
+    #[test]
+    fn islands_join_and_come_apart() {
+        use Island::*;
+        let mut b = Bar { order: vec![Cpu, Status, Pill, Ai, Disk], ..Default::default() };
+        assert!(!b.join(Ai, Pill) && b.join(Ai, Cpu));
+        assert_eq!(b.groups(), [vec![Cpu, Ai], vec![Status], vec![Pill], vec![Disk]]);
+        assert!(b.join(Disk, Ai));
+        b.place(Cpu, None);
+        assert_eq!(b.groups(), [vec![Status], vec![Pill], vec![Cpu, Ai, Disk]]);
+        assert!(b.tear(Cpu) && !b.tear(Cpu));
+        assert_eq!(b.groups(), [vec![Status], vec![Pill], vec![Ai, Disk], vec![Cpu]]);
+        b.order.retain(|i| *i != Ai);
+        b.tidy();
+        assert_eq!(b.groups(), [vec![Status], vec![Pill], vec![Disk], vec![Cpu]]);
+    }
+    #[test]
+    fn a_second_bar_is_on_the_other_edge() {
+        let mut b = Bar::default();
+        assert_eq!(b.side(Island::Pill), Edge::Bottom);
+        b.second = true;
+        assert_eq!((b.side(Island::Pill), b.side(Island::Apps)), (Edge::Top, Edge::Bottom));
+        b.edge = Edge::Top;
+        assert_eq!((b.side(Island::Pill), b.side(Island::Apps)), (Edge::Bottom, Edge::Top));
+    }
+    #[test]
+    fn what_is_joined_stands_together() {
+        use Island::*;
+        let mut b = Bar { order: vec![Cpu, Status, Pill], ..Default::default() };
+        assert!(b.join(Status, Cpu));
+        b.stand(Status, Zone::Right);
+        assert_eq!((b.zone(Cpu), b.zone(Status), b.zone(Pill)), (Zone::Right, Zone::Right, Zone::Middle));
+        assert!(b.tear(Cpu));
+        assert_eq!(b.zone(Status), Zone::Right);
+        b.stand(Status, Zone::Middle);
+        assert_eq!(b.zone(Status), Zone::Middle);
+    }
+    #[test]
+    fn an_old_status_island_is_taken_apart() {
+        use Island::*;
+        let c = Config::parse("[bar]\norder = [\"cpu\", \"status\", \"pill\", \"apps\"]\nstatus = [\"clock\", \"system\", \"awake\", \"weather\"]\nright = [\"status\"]\n");
+        assert_eq!(c.bar.group_of(Status), [Clock, Status, Sound, Battery, Awake, Weather]);
+        assert_eq!(c.bar.zone(Battery), Zone::Right);
+        let again = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        assert_eq!(again, c);
+    }
     #[test]
     fn round_trip() {
         let mut c = Config::default();
@@ -422,7 +793,7 @@ mod tests {
     fn one_bad_value_costs_one_value() {
         let c = Config::parse("[look]\ntint = \"lots\"\nglass = \"solid\"\n[general]\nname = \"Ola\"\nsize = \"gigantic\"\n[bar]\norder = [\"cpu\", \"cpu\"]\n");
         assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Solid, 0.62, "Ola", Size::Normal));
-        for must in [Island::Pill, Island::Apps, Island::Status] {
+        for must in [Island::Pill, Island::Apps] {
             assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
         }
         assert_eq!(Config::parse("not toml ["), Config::default());

@@ -58,6 +58,14 @@ impl TextBox {
         let clean: String = clean.chars().take(MOST.saturating_sub(self.len() - (b - a))).collect();
         self.replace(a, b, &clean);
     }
+    /// For a field of several lines: line breaks stay.
+    pub fn insert_lines(&mut self, s: &str) {
+        let clean: String = s.replace("\r\n", "\n").chars().map(|c| if c.is_control() && c != '\n' { ' ' } else { c }).collect();
+        let (a, b) = self.selection();
+        const MOST: usize = 20_000;
+        let clean: String = clean.chars().take(MOST.saturating_sub(self.len() - (b - a))).collect();
+        self.replace(a, b, &clean);
+    }
     fn to(&self, m: Move) -> usize {
         let c: Vec<char> = self.text.chars().collect();
         let mut i = self.caret;
@@ -118,6 +126,43 @@ impl TextBox {
     }
 }
 
+/// Where each line of `text` starts and ends when it is shown `width` wide, counted in characters.
+/// A line breaks after a space where it can, and inside a word only when the word alone is too long.
+pub fn wrap(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> Vec<(usize, usize)> {
+    let c: Vec<char> = text.chars().collect();
+    let fits = |a: usize, b: usize| measure(&c[a..b].iter().collect::<String>()) <= width;
+    let mut out = vec![];
+    let mut from = 0;
+    loop {
+        let end = c[from..].iter().position(|x| *x == '\n').map_or(c.len(), |i| from + i);
+        while end > from && !fits(from, end) {
+            // The most that fits, found by halving: a long line is measured a few times only.
+            let (mut lo, mut hi) = (from + 1, end);
+            while lo < hi {
+                let mid = (lo + hi).div_ceil(2);
+                if fits(from, mid) {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            let cut = c[from..lo].iter().rposition(|x| *x == ' ').map_or(lo, |i| from + i + 1);
+            out.push((from, cut));
+            from = cut;
+        }
+        out.push((from, end));
+        if end == c.len() {
+            return out;
+        }
+        from = end + 1;
+    }
+}
+
+/// The line a position is on.
+pub fn line_of(lines: &[(usize, usize)], at: usize) -> usize {
+    lines.iter().rposition(|l| l.0 <= at).unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +177,15 @@ mod tests {
         t.go(Move::Start, false);
         t.delete(Move::Right);
         assert_eq!((t.text.as_str(), t.caret), ("ół", 0));
+    }
+    #[test]
+    fn lines_wrap_at_words() {
+        let by_letters = |s: &str| s.chars().count() as f32;
+        let w = |t: &str| wrap(t, 7.0, by_letters);
+        assert_eq!(w(""), vec![(0, 0)]);
+        assert_eq!(w("one two three"), vec![(0, 4), (4, 8), (8, 13)]);
+        assert_eq!(w("a\n\nbcdefghij\n"), vec![(0, 1), (2, 2), (3, 10), (10, 12), (13, 13)]);
+        assert_eq!((line_of(&w("one two three"), 4), line_of(&w("one two three"), 13)), (1, 2));
     }
     #[test]
     fn selections() {

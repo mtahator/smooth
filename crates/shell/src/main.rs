@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod acts;
+mod api;
 mod app;
 mod clips;
 mod drop;
@@ -9,8 +10,10 @@ mod input;
 mod install;
 mod jobs;
 mod layout;
+mod notes;
 mod overlay;
 mod pick;
+mod quota;
 mod render;
 mod search;
 mod state;
@@ -34,6 +37,8 @@ const HELP: &str = "smooth [option]
   --restore     bring the Windows taskbar back
   --install     copy to your programs, with a shortcut
   --uninstall   remove that copy
+  --api         ask the running copy; alone it lists what can be asked
+  --mcp         the same for an AI assistant, as a Model Context Protocol server
   --version";
 
 /// How long to wait for Explorer where there is nothing else to do.
@@ -43,7 +48,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
-    if matches!(first, "--render" | "--help" | "-h" | "/?" | "--version") {
+    if matches!(first, "--render" | "--api" | "--help" | "-h" | "/?" | "--version") {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
@@ -77,6 +82,8 @@ fn main() {
         "--install" => end(install::install()),
         "--uninstall" => end(install::uninstall()),
         "--claude-statusline" => install::claude_line(),
+        "--api" => std::process::exit(api::command(&args[1..])),
+        "--mcp" => api::mcp(),
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),
         "--help" | "-h" | "/?" => println!("{HELP}"),
         other => {

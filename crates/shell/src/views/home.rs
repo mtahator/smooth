@@ -92,7 +92,7 @@ pub fn draw(ui: &mut Ui) {
             .map(|t| {
                 let (name, n) = match t {
                     Tab::Stash => (tr("Stash"), 0),
-                    Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count()),
+                    Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count() + st.ready().len() + st.note_checks().len()),
                     Tab::Notes => (tr("Notifications"), st.unread()),
                 };
                 (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
@@ -103,7 +103,10 @@ pub fn draw(ui: &mut Ui) {
         let mut list = a.cut_top(LIST);
         a.cut_top(10.0);
         if on == Tab::Todo {
-            ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
+            let mut line = list.cut_bottom(36.0);
+            ui.button(line.cut_right(36.0), Some(g::FULL), "", Kind::Normal, Act::Open(What::Plan)).label = tr("Projects").into();
+            line.cut_right(6.0);
+            ui.field(line, Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
             list.cut_bottom(6.0);
         }
         let rows = rows(st, on);
@@ -218,7 +221,7 @@ fn timer(ui: &mut Ui, r: Rect) {
 fn rows(st: &State, t: Tab) -> usize {
     match t {
         Tab::Stash => st.stash.items.len(),
-        Tab::Todo => st.todos.len(),
+        Tab::Todo => st.todos.len() + st.ready().len() + st.note_checks().len(),
         Tab::Notes => st.notes.len(),
     }
 }
@@ -292,6 +295,32 @@ pub fn body(ui: &mut Ui) {
                 ui.icon_button(r.cut_right(30.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::TodoDelete(i));
                 ui.text(&t.text, r, 13.0, 400, if t.done { c.faint } else { c.text });
             }
+            // Then the boxes written in notes.
+            for (project, task, line, name, of) in st.note_checks() {
+                let mut r = a.cut_top(h);
+                let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
+                ui.spot(hit, &format!("{name}, {of}"), 10.0, Act::NoteTick(project, task, line)).role = Role::Toggle(false);
+                r.cut_left(8.0);
+                ui.p.stroke(r.cut_left(20.0).center(18.0, 18.0), 6.0, 1.6, c.faint);
+                r.cut_left(10.0);
+                ui.right(of, r.cut_right((r.w * 0.36).round()), 11.5, 400, c.faint);
+                r.cut_right(8.0);
+                ui.text(&name, r, 13.0, 400, c.text);
+            }
+            // After them, what the projects ask for now.
+            for (project, task, name, of) in st.ready() {
+                let mut r = a.cut_top(h);
+                let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
+                ui.spot(hit, &format!("{name}, {of}"), 10.0, Act::PlanShow(project, task));
+                r.cut_left(8.0);
+                let b = r.cut_left(20.0).center(18.0, 18.0);
+                ui.p.stroke(b, 9.0, 1.6, c.accent);
+                ui.spot(b.center(24.0, 24.0), &format!("{}: {name}", tr("Done")), 12.0, Act::StepDone(project, task));
+                r.cut_left(10.0);
+                ui.right(of, r.cut_right((r.w * 0.36).round()), 11.5, 400, c.faint);
+                r.cut_right(8.0);
+                ui.text(name, r, 13.0, 400, c.text);
+            }
         }
         Tab::Notes => {
             for n in &st.notes {
@@ -310,6 +339,11 @@ pub fn body(ui: &mut Ui) {
             ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
         }
     }
+}
+
+/// Whether an entry of the agenda has no hour: said so, or running from midnight to midnight.
+pub fn all_day(start: i64, end: i64, own: bool) -> bool {
+    end - start >= 86400 || minutes(start) == 0 && (own || end > start && minutes(end) == 0)
 }
 
 fn calendar(ui: &mut Ui, mut a: Rect) {
@@ -368,7 +402,7 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     for (i, (start, end, title, place, own)) in list.iter().take(4).enumerate() {
         let mut r = a.cut_top(40.0).inset(0.0, 2.0);
         ui.p.fill(r, 11.0, c.card);
-        let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0);
+        let all_day = all_day(*start, *end, own.is_some());
         let past = if all_day { st.day < today } else { *end.max(start) < st.now };
         ui.p.fill(rect(r.x + 7.0, r.y + 8.0, 3.0, r.h - 16.0), 1.5, if past { c.faint } else { c.accent });
         r.cut_left(18.0);

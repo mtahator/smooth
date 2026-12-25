@@ -118,6 +118,42 @@ impl Frame {
     }
 }
 
+/// Light behind a picture under the pointer: brightest in its middle, gone at the edges.
+pub struct Glow {
+    pub visual: SpriteVisual,
+    on: Cell<bool>,
+}
+impl Glow {
+    pub fn new(gfx: &Gfx, col: Color) -> Result<Glow> {
+        let c = &gfx.compositor;
+        let b = c.CreateRadialGradientBrush()?;
+        for (at, a) in [(0.0, 0.62), (0.35, 0.40), (0.7, 0.12), (1.0, 0.0)] {
+            b.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col.alpha(a)))?)?;
+        }
+        let visual = c.CreateSpriteVisual()?;
+        visual.SetBrush(&b)?;
+        visual.SetOpacity(0.0)?;
+        Ok(Glow { visual, on: Cell::new(false) })
+    }
+    /// Around `r`, a good deal wider than it; it glides there when it is already lit.
+    pub fn go(&self, r: Rect, on: Option<Spring>, time: Duration) -> Result<()> {
+        let was = self.on.replace(true);
+        let (w, h) = (r.w * 1.7, r.h * 1.8);
+        self.visual.SetSize(v2(w, h))?;
+        glide(&self.visual, r.cx() - w / 2.0, r.cy() - h / 2.0, on.filter(|_| was))?;
+        if !was {
+            fade(&self.visual, None, 1.0, time, Duration::ZERO)?;
+        }
+        Ok(())
+    }
+    pub fn hide(&self, time: Duration) -> Result<()> {
+        if self.on.replace(false) {
+            fade(&self.visual, None, 0.0, time, Duration::ZERO)?;
+        }
+        Ok(())
+    }
+}
+
 /// Bars that dance to the music.
 pub struct Wave {
     pub visual: ShapeVisual,

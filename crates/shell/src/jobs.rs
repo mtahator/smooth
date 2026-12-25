@@ -22,6 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Everything that arrives from other threads.
 pub enum Msg {
+    /// Another program asks.
+    Api(crate::api::Asked),
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
     Levels([f32; os::audio::BANDS]),
@@ -51,7 +53,8 @@ pub enum Msg {
     Files(String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
-    Events(Vec<Event>),
+    /// What happens, and the calendars nothing could be read from.
+    Events(Vec<Event>, Vec<String>),
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
@@ -308,7 +311,7 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
         let today = Date::of(os::util::local_now());
         let dir = data_dir().join("calendars");
         let _ = std::fs::create_dir_all(&dir);
-        let mut all = vec![];
+        let (mut all, mut unread) = (vec![], vec![]);
         for u in &urls {
             let copy = dir.join(format!("{:016x}.ics", hash(u)));
             let text = match os::web::get(u) {
@@ -318,10 +321,13 @@ pub fn calendars(link: &Link, urls: Vec<String>) {
                 }
                 _ => std::fs::read_to_string(&copy).unwrap_or_default(),
             };
+            if text.is_empty() {
+                unread.push(u.clone());
+            }
             all.extend(ics::events(&text, today.add(-60), today.add(370), &to_local));
         }
         all.sort_by_key(|e| e.start);
-        link.send(Msg::Events(all));
+        link.send(Msg::Events(all, unread));
     });
 }
 fn hash(s: &str) -> u64 {
@@ -354,6 +360,9 @@ pub struct Found {
     pub t3: Option<usize>,
     /// Accounts in each source of one's own.
     pub own: Vec<usize>,
+    /// Why Claude or Antigravity, when switched on, have no new numbers. Empty when they do.
+    pub claude: &'static str,
+    pub antigravity: &'static str,
 }
 
 /// Where T3 Code keeps the state of its providers, one file for each.
@@ -384,9 +393,19 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         // It reads all accounts together, so one that stayed behind was removed there.
         let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
         t3.retain(|p| p.seen > newest - 86400);
-        let mut found = Found { t3: files.map(|_| t3.len()), own: vec![] };
+        let mut found = Found { t3: files.map(|_| t3.len()), ..Default::default() };
         if cfg.t3 {
             all.extend(t3);
+        }
+        if cfg.claude {
+            let (plan, says) = crate::quota::claude();
+            all.extend(plan);
+            found.claude = says;
+        }
+        if cfg.antigravity {
+            let (plan, says) = crate::quota::antigravity();
+            all.extend(plan);
+            found.antigravity = says;
         }
         for s in &cfg.sources {
             let own = match s.starts_with("https://") {
@@ -397,13 +416,9 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             all.extend(own);
         }
         all = usage::merge(all);
-        // Claude and Codex first, accounts of one service together.
+        // As arranged; accounts of one service together.
         let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
-        all.sort_by_key(|p| match p.id.as_str() {
-            "claude" => 0,
-            "codex" => 1,
-            _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
-        });
+        all.sort_by_key(|p| (usage::rank(&cfg, &p.id), maker.iter().position(|m| *m == p.maker)));
         link.send(Msg::Limits(all, found));
     });
 }

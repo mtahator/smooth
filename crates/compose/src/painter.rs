@@ -110,7 +110,7 @@ impl Shared {
             Ok(f)
         }
     }
-    fn layout(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>) -> Result<IDWriteTextLayout> {
+    pub(crate) fn layout(&self, text: &str, size: f32, weight: u16, wrap: Option<f32>) -> Result<IDWriteTextLayout> {
         unsafe {
             let f = self.format(size, weight, Align::Left, wrap.is_some(), false)?;
             let l = self.dwrite.CreateTextLayout(&text.encode_utf16().collect::<Vec<_>>(), &f, wrap.unwrap_or(1e5), 1e5)?;
@@ -343,6 +343,27 @@ impl<'a> Painter<'a> {
             let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
+    /// A laid out paragraph with its top left corner at `x`, `y`.
+    pub fn para(&self, p: &crate::rich::Para, x: f32, y: f32, col: Color) {
+        for s in &p.spans {
+            if let Some(back) = s.back {
+                for b in p.boxes(s.from, s.to) {
+                    self.fill(b.offset(x, y).inset(-2.0, 0.5), 5.0, back);
+                }
+            }
+        }
+        let Some(b) = self.brush(col) else { return };
+        unsafe {
+            for s in &p.spans {
+                // Brushes belong to the device, so they are set anew for every drawing.
+                let own = s.color.and_then(|col| self.brush(col));
+                if let Some(own) = own {
+                    let _ = p.layout.SetDrawingEffect(&own, p.range(s.from, s.to));
+                }
+            }
+            self.dc.DrawTextLayout(v2(x, y), &p.layout, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
         }
     }
     pub fn measure(&self, s: &str, size: f32, weight: u16) -> f32 {

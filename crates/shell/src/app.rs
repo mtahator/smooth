@@ -10,7 +10,7 @@ use crate::views::topic;
 use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
-use smooth_core::color::{Color, Palette};
+use smooth_core::color::Color;
 use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
@@ -47,6 +47,8 @@ pub enum Tick {
     Tip,
     /// The pointer left a preview.
     Unhover,
+    /// The pointer left an island that had opened for it.
+    Peek,
     /// Nothing has come of what was started.
     Passing,
     /// Put what was chosen where the user was writing.
@@ -80,6 +82,8 @@ pub enum Tick {
     Trim,
     /// The second click of a double click on a tray icon did not come.
     TrayClick,
+    /// The time the PC was to be kept awake is over.
+    Awake,
 }
 
 /// After this many failures the taskbar comes back while we keep trying.
@@ -95,8 +99,10 @@ pub struct Unsaved {
     pub config: bool,
     pub todos: bool,
     pub own: bool,
+    pub work: bool,
     pub stash: bool,
     pub screen: bool,
+    pub plan: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -146,6 +152,8 @@ pub struct App {
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
     pub unsaved: Unsaved,
+    /// Listens to other programs while that is switched on.
+    api_server: Option<crate::api::Server>,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
@@ -154,6 +162,9 @@ pub struct App {
     agents_at: Option<(u64, std::time::SystemTime)>,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
+    /// How high the pointer is while something is dragged.
+    pub drag_y: f32,
+    pub drag_screen: usize,
     /// Where it is, on which input window.
     pub pointer: Option<(isize, f32, f32)>,
     /// Where the last event had it, on the desktop.
@@ -176,7 +187,7 @@ pub struct App {
     pub covered: Vec<isize>,
     reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
-    pub revealed: Option<isize>,
+    pub revealed: Option<(isize, Edge)>,
     pub game: bool,
     visible: bool,
     listening: bool,
@@ -226,7 +237,9 @@ impl App {
         let mut st = State::new(cfg, look);
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
+        st.plan = store::load(&file("projects.json"));
         st.own = store::load(&file("events.json"));
+        st.work = store::load(&file("work.json"));
         st.stash = store::load(&file("stash.json"));
         st.screen = store::load(&file("screen.json"));
         st.battery = power::battery();
@@ -256,11 +269,14 @@ impl App {
             dirty: topic::ALL,
             timers: vec![],
             unsaved: Unsaved::default(),
+            api_server: None,
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             used_up: HashMap::new(),
             agents_at: None,
             hover: None,
+            drag_y: 0.0,
+            drag_screen: 0,
             pointer: None,
             last: (0, 0),
             turned: 0,
@@ -312,11 +328,33 @@ impl App {
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
+        a.stay_awake();
+        a.listen();
         a.arrived();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
         }
         Ok(a)
+    }
+
+    /// Tell Windows whether it may rest.
+    /// Listen to other programs, or stop listening, as the settings say.
+    pub fn listen(&mut self) {
+        // Pictures drawn and checks run leave the file of the real copy alone.
+        let on = self.st.cfg.general.api && !self.run.hands_off;
+        if on && self.api_server.is_none() {
+            self.api_server = crate::api::Server::start(self.link.clone());
+        } else if !on {
+            self.api_server = None;
+        }
+    }
+    pub fn stay_awake(&mut self) {
+        let g = &self.st.cfg.general;
+        let on = g.awake || self.st.awake_until.is_some();
+        if !self.run.hands_off {
+            util::stay_awake(on.then_some(g.awake_screen));
+        }
+        self.dirty |= topic::VIEW | topic::CLOCK;
     }
 
     // Time.
@@ -470,7 +508,7 @@ impl App {
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
-        } else if home && playing {
+        } else if home && playing || (self.work_shown() || self.st.cfg.bar.side(Island::Pill) == Edge::Top) && self.st.work.active().is_some_and(|w| w.running()) {
             self.after(Tick::Second, 1000);
         }
         // When does what the pill shows run out?
@@ -498,12 +536,14 @@ impl App {
         match t {
             Tick::Minute => {
                 self.st.now = util::local_now();
+                self.work_tick();
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
                 self.screen_time();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
             Tick::Second => {
+                self.work_tick();
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
                 }
@@ -553,14 +593,24 @@ impl App {
             }
             Tick::Cover => taskbar::cover(),
             Tick::Tip => self.show_tip(),
+            Tick::Peek => {
+                let over = matches!(self.hover, Some((_, crate::overlay::Slot::Bar(i), _)) if Some(i) == self.st.peek);
+                if !over && self.st.peek.take().is_some() {
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Tick::Unhover => {
                 if self.soft {
                     self.close(false);
                 }
             }
             Tick::Reveal => {
-                if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
-                    self.revealed = Some(s.m.id);
+                let called = self.screens.iter().filter(|s| !self.covered.contains(&s.m.id)).find_map(|s| {
+                    let edge = self.at_edge(s)?;
+                    (s.side != Side::Here || s.only.is_some_and(|o| o != edge)).then_some((s.m.id, edge))
+                });
+                if called.is_some() {
+                    self.revealed = called;
                     self.look_around();
                 }
             }
@@ -635,6 +685,10 @@ impl App {
             Tick::Clean if self.st.update.busy() => {}
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
+            Tick::Awake => {
+                self.st.awake_until = None;
+                self.stay_awake();
+            }
             Tick::Restyle => self.restyle(),
             Tick::Display => self.rebuild(),
             Tick::Trim => {
@@ -819,6 +873,10 @@ impl App {
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
+            Msg::Api(q) => {
+                let a = self.api(&q.method, &q.params);
+                let _ = q.answer.send(a);
+            }
             Msg::Track(t) => {
                 let new = t.as_ref().and_then(|t| t.cover.clone());
                 match new {
@@ -975,8 +1033,10 @@ impl App {
                 st.towns = v;
                 self.dirty |= topic::VIEW;
             }
-            Msg::Events(v) => {
+            Msg::Events(v, unread) => {
                 st.events = v;
+                st.unread_calendars = unread;
+                self.dirty |= topic::VIEW;
                 self.dirty |= topic::AGENDA;
             }
             Msg::Github(v) => {
@@ -1063,7 +1123,7 @@ impl App {
             },
             reduced: !sys.animations,
         };
-        self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        self.st.pal = palette(dark, accent, &cfg.look);
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -1300,9 +1360,9 @@ impl App {
             }
             self.dirty |= topic::CLOCK;
         }
-        if let Some(m) = self.revealed {
+        if let Some((m, edge)) = self.revealed {
             // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
-            let near = !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
+            let near = !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && self.near(s, Some(edge)).is_some());
             let busy = self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None);
             if !near && !busy {
                 self.revealed = None;
@@ -1320,11 +1380,13 @@ impl App {
             let full = self.covered.contains(&id);
             self.screens[n].keep_off(&self.st, full);
             let s = &self.screens[n];
-            let away = full || self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id);
+            let away = full || !self.st.arrange && (self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id));
             // It does not leave from under the pointer, except for something that is full screen.
-            if away && !full && s.side == Side::Here && self.revealed.is_none() && self.near(s) {
-                self.revealed = Some(id);
-                self.after(Tick::Look, 400);
+            if away && !full && s.side == Side::Here && self.revealed.is_none() {
+                if let Some(edge) = self.near(s, s.only) {
+                    self.revealed = Some((id, edge));
+                    self.after(Tick::Look, 400);
+                }
             }
             let s = &self.screens[n];
             let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| in_the_middle(&p.what));
@@ -1336,14 +1398,16 @@ impl App {
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
             let side = Side::of(Scene {
                 away,
-                revealed: self.revealed == Some(id),
+                revealed: self.revealed.is_some_and(|r| r.0 == id),
                 used: panel == Some(false) && !shot || panel.is_none() && menu,
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
                 news: pointed || shot || self.news(full),
             });
-            if s.side != side {
+            // With two bars, only the one that was called comes back.
+            let only = self.revealed.filter(|r| r.0 == id && away && self.st.cfg.bar.second).map(|r| r.1);
+            if s.side != side || s.only != only {
                 let from = self.along(&self.screens[n]);
-                self.screens[n].step_aside(&self.st, self.motion, side, from);
+                self.screens[n].step_aside(&self.st, self.motion, side, only, from);
                 self.dirty |= topic::CLOCK;
             }
             if pointed {
@@ -1369,20 +1433,28 @@ impl App {
         }
     }
     /// How far the pointer is from the edge the bar is at, if it is on that screen.
-    pub fn depth(&self, s: &Overlay) -> Option<i32> {
+    pub fn depth(&self, s: &Overlay, edge: Edge) -> Option<i32> {
         let (x, y) = self.pointer();
-        (util::monitor_at(x, y) == s.m.id).then_some(if self.st.cfg.bar.edge == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y })
+        (util::monitor_at(x, y) == s.m.id).then_some(if edge == Edge::Bottom { s.m.y + s.m.h - y } else { y - s.m.y })
+    }
+    /// The edges that have a bar.
+    fn edges(&self) -> impl Iterator<Item = Edge> + '_ {
+        [Edge::Bottom, Edge::Top].into_iter().filter(|e| self.st.cfg.bar.second || self.st.cfg.bar.edge == *e)
     }
     /// Where along the bar the pointer is, if it is on that screen.
     fn along(&self, s: &Overlay) -> Option<f32> {
         let (x, y) = self.pointer();
         (util::monitor_at(x, y) == s.m.id).then(|| s.point(x - s.m.x, 0).0)
     }
-    pub fn at_edge(&self, s: &Overlay) -> bool {
-        self.depth(s).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0))
+    /// The bar's edge that the pointer touches.
+    pub fn at_edge(&self, s: &Overlay) -> Option<Edge> {
+        self.edges().find(|e| self.depth(s, *e).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0)))
     }
-    fn near(&self, s: &Overlay) -> bool {
-        self.depth(s).is_some_and(|d| (d as f32) < 80.0 * s.scale)
+    /// The edge whose bar the pointer is still by: `of` that one only, or of either.
+    fn near(&self, s: &Overlay, of: Option<Edge>) -> Option<Edge> {
+        // The opened island at the top is taller than a bar.
+        let reach = |e: Edge| if e == Edge::Top { 112.0 } else { 80.0 };
+        self.edges().filter(|e| of.is_none_or(|o| o == *e)).find(|e| self.depth(s, *e).is_some_and(|d| (d as f32) < (reach(*e) + self.st.cfg.bar.gap_at(*e)) * s.scale))
     }
 
     fn power(&mut self) {
@@ -1436,7 +1508,10 @@ impl App {
         });
         let island = match &what {
             What::Widget(i) => *i,
-            What::Weather | What::Quick(_) => Island::Status,
+            What::Weather => self.st.cfg.bar.group_of(Island::Weather)[0],
+            What::Clock => self.st.cfg.bar.group_of(Island::Clock)[0],
+            What::Quick(_) => self.st.cfg.bar.group_of(Island::Status)[0],
+            What::Plan => Island::Todo,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
         };
@@ -1490,6 +1565,18 @@ impl App {
                 }
             }
             What::Clips => self.open_clips(),
+            What::Plan => {
+                (self.st.plan_pick, self.st.plan_sure) = (None, false);
+                if self.st.plan_at.is_none() && !self.st.plan.projects.is_empty() {
+                    self.st.plan_at = Some(BOARD);
+                }
+                self.load_note();
+            }
+            What::Clock => {
+                self.st.picked = None;
+                self.st.day = self.st.today();
+                self.st.now = util::local_now();
+            }
             What::Home => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
@@ -1843,6 +1930,13 @@ impl App {
             self.take_over();
             self.look_around();
         }
+        if (was.general.awake, was.general.awake_screen) != (now.general.awake, now.general.awake_screen) {
+            self.stay_awake();
+        }
+        if (was.bar.gap, was.bar.top_gap) != (now.bar.gap, now.bar.top_gap) {
+            self.reserve();
+            self.look_around();
+        }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
         }
@@ -1857,6 +1951,14 @@ impl App {
         }
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);
+        }
+        if was.general.api != now.general.api {
+            self.listen();
+        }
+        if was.ai.order != now.ai.order {
+            let ai = self.st.cfg.ai.clone();
+            self.st.accounts.sort_by_key(|p| usage::rank(&ai, &p.id));
+            self.dirty |= topic::LIMITS | topic::VIEW;
         }
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
@@ -1889,6 +1991,12 @@ impl App {
         }
         if u.todos {
             ok &= store::save(&file("todos.json"), &st.todos).is_ok();
+        }
+        if u.plan {
+            ok &= store::save(&file("projects.json"), &st.plan).is_ok();
+        }
+        if u.work {
+            ok &= store::save(&file("work.json"), &st.work).is_ok();
         }
         if u.own {
             ok &= store::save(&file("events.json"), &st.own).is_ok();

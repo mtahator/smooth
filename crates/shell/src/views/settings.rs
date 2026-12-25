@@ -116,6 +116,13 @@ impl List<'_, '_, '_> {
         }
         Some(r)
     }
+    /// alue is where the knob stands, 0–1; shown says it in words.
+    fn slide(&mut self, title: &str, shown: &str, value: f32, slide: Slide) {
+        if let Some(q) = self.row(title, shown, 230.0) {
+            let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+            self.ui.slider(r, value, None, title, slide);
+        }
+    }
     fn toggle(&mut self, title: &str, sub: &str, on: bool, f: fn(&mut Config)) {
         self.switch(title, sub, on, Act::Set(Rc::new(f)));
     }
@@ -140,6 +147,16 @@ impl List<'_, '_, '_> {
         if let Some(q) = self.row(title, sub, w) {
             self.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, label, Kind::Normal, act).detail =
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
+        }
+    }
+    /// A thing in a list that can be put in another order.
+    fn order(&mut self, name: &str, colour: smooth_core::color::Color, up: Option<Change>, down: Option<Change>) {
+        let Some(q) = self.row(name, "", 70.0) else { return };
+        self.ui.p.circle(q.right() - 90.0, q.cy(), 5.0, colour);
+        for (x, glyph, label, f) in [(68.0, g::UP, tr("Move up"), up), (32.0, g::DOWN, tr("Move down"), down)] {
+            if let Some(f) = f {
+                self.ui.icon_button(rect(q.right() - x, q.cy() - 15.0, 30.0, 30.0), glyph, &format!("{label}: {name}"), Act::Set(f));
+            }
         }
     }
     fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
@@ -169,17 +186,23 @@ macro_rules! picks {
 
 pub fn island_name(i: Island) -> &'static str {
     match i {
-        Island::Status => tr("Clock and status"),
+        Island::Status => tr("Network"),
+        Island::Sound => tr("Sound"),
+        Island::Battery => tr("Battery"),
+        Island::Awake => tr("Keep awake"),
+        Island::Clock => tr("Clock"),
         Island::Pill => tr("Pill"),
         Island::Apps => tr("Apps"),
         Island::Memory => tr("Memory"),
         Island::Cpu => tr("Processor"),
         Island::Disk => tr("Disks"),
-        Island::Network => tr("Network"),
+        Island::Network => tr("Network speed"),
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
+        Island::Todo => tr("To-dos and projects"),
+        Island::Weather => tr("Weather"),
     }
 }
 
@@ -198,6 +221,12 @@ fn rows(l: &mut List, p: Page) {
             l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
             l.toggle(tr("Step aside for games"), tr("Hides everything and lets go of the keyboard while a game is full screen"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
+            l.section(tr("AI assistants"));
+            l.toggle(tr("Let programs on this PC control Smooth"), tr("Calendar, to-dos, projects, sound and looks. Never passwords or notifications"), cfg.general.api, |c| c.general.api ^= true);
+            if cfg.general.api {
+                let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "smooth.exe".into());
+                l.button(tr("Connect Claude Code"), tr("A command to run once in a terminal"), tr("Copy"), Act::Copy(format!("claude mcp add smooth -- \"{exe}\" --mcp")));
+            }
         }
         Page::Look => {
             l.section(tr("Glass"));
@@ -205,14 +234,21 @@ fn rows(l: &mut List, p: Page) {
             l.pick(
                 tr("Background"),
                 tr("Live blurs what is behind; wallpaper costs less"),
-                picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
+                picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Frosted") => Glass::Frost, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
             );
             if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
-                l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
+                l.ui.slider(r, cfg.look.tint / 0.95, None, tr("Tint"), Slide::Tint);
             }
+            l.slide(tr("Shade"), &format!("{:+.0} %", cfg.look.shade * 100.0), (cfg.look.shade + 1.0) / 2.0, Slide::Shade);
+            glass_color(l);
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
+            l.section(tr("Shadow"));
+            let look = &cfg.look;
+            l.slide(tr("Shadow strength"), &format!("{:.0} %", look.shadow * 100.0), look.shadow / 2.0, Slide::Shadow);
+            l.slide(tr("Shadow size"), &format!("{:.0} px", look.shadow_size), (look.shadow_size - 8.0) / 56.0, Slide::ShadowSize);
+            l.slide(tr("Shadow distance"), &format!("{:.0} px", look.shadow_drop), look.shadow_drop / 24.0, Slide::ShadowDrop);
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
             l.pick(tr("Speed"), "", picks!(cfg.look.speed, look.speed; tr("Relaxed") => MotionSpeed::Relaxed, tr("Normal") => MotionSpeed::Normal, tr("Snappy") => MotionSpeed::Snappy));
@@ -225,6 +261,18 @@ fn rows(l: &mut List, p: Page) {
         Page::Bar => {
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
+            l.toggle(tr("Second bar"), tr("On the opposite edge, with an island that opens when pointed at"), cfg.bar.second, |c| c.bar.second ^= true);
+            if cfg.bar.second {
+                l.note(tr("Choose what is on the second bar, or drag an island across to it."));
+                for i in cfg.bar.groups().into_iter().map(|g| g[0]) {
+                    let there = cfg.bar.other.contains(&i);
+                    l.switch(island_name(i), "", there, Act::Set(Rc::new(move |c| if there { c.bar.other.retain(|x| *x != i) } else { c.bar.other.push(i) })));
+                }
+            }
+            l.slide(tr("Distance from the bottom"), &format!("{:.0} px", cfg.bar.gap), cfg.bar.gap / 120.0, Slide::EdgeGap);
+            l.slide(tr("Distance from the top"), &format!("{:.0} px", cfg.bar.top_gap), cfg.bar.top_gap / 120.0, Slide::TopGap);
+            l.toggle(tr("Black island at the top"), tr("The bar at the top looks like the island of a phone"), cfg.bar.black_top, |c| c.bar.black_top ^= true);
+            l.slide(tr("Distance from the sides"), &format!("{:.0} px", cfg.bar.side_gap), cfg.bar.side_gap / 200.0, Slide::SideGap);
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
             l.pick(
                 tr("Hide by itself"),
@@ -238,7 +286,14 @@ fn rows(l: &mut List, p: Page) {
             }
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed()) {
+            l.note(tr("A bar has a left, a middle and a right part: drag an island towards an end to keep it there."));
+            l.note(tr("Drop one onto the middle of another to join them; pull one upwards to take it off again."));
+            l.button(tr("Arrange the bar"), tr("Every part moves on its own, and clicks do nothing"), tr("Arrange"), Act::Arrange(true));
+            if !cfg.bar.joined.is_empty() {
+                l.button(tr("Joined islands"), "", tr("Separate all"), Act::Set(Rc::new(|c| c.bar.joined.clear())));
+            }
+            l.toggle(tr("Small islands"), tr("They open when pointed at"), cfg.bar.compact, |c| c.bar.compact ^= true);
+            for i in Island::ALL.iter().copied().filter(|i| i.removable()) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
@@ -347,6 +402,15 @@ fn rows(l: &mut List, p: Page) {
                 l.button("Claude Code", tr("Reads your limits from its status line, never your account"), tr("Connect"), Act::ClaudeSetup);
             }
             l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
+            let says = |why: &'static str, usual: &'static str| if why.is_empty() { tr(usual) } else { tr(why) };
+            let sub = says(st.found.claude, "Asks Anthropic with your Claude Code sign-in. Unofficial");
+            // A button while there is something to sign in to, a switch once it works.
+            if !cfg.ai.claude || !st.found.claude.is_empty() {
+                l.button(tr("Claude account"), sub, tr("Connect"), Act::ClaudeSignIn);
+            } else {
+                l.toggle(tr("Claude account"), sub, true, |c| c.ai.claude = false);
+            }
+            l.toggle("Antigravity", says(st.found.antigravity, "Asks it while it runs on this PC. Unofficial"), cfg.ai.antigravity, |c| c.ai.antigravity ^= true);
             for (i, s) in cfg.ai.sources.iter().enumerate() {
                 let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
                 let sub = match st.found.own.get(i) {
@@ -359,6 +423,23 @@ fn rows(l: &mut List, p: Page) {
             }
             l.field(tr("Something else"), tr("A JSON file or an https:// address"), Field::Limits, "C:\\…\\limits.json");
             l.button(tr("Example of such a file"), tr("Any program or script can write one"), tr("Copy"), Act::Copy(EXAMPLE.into()));
+            let on = super::bar::services(st);
+            if on.len() > 1 {
+                l.section(tr("Order of the rings, from the outside in"));
+                let ids: Vec<String> = on.iter().map(|s| s.to_string()).collect();
+                for (i, id) in ids.iter().enumerate() {
+                    let name = match id.as_str() {
+                        "claude" => "Claude",
+                        "codex" => "Codex",
+                        _ => "Antigravity",
+                    };
+                    let to = |down: bool| -> Change {
+                        let order = smooth_core::usage::moved(&ids, id, down);
+                        Rc::new(move |c: &mut Config| c.ai.order = order.clone())
+                    };
+                    l.order(name, super::bar::service_color(&st.pal, id), (i > 0).then(|| to(false)), (i + 1 < ids.len()).then(|| to(true)));
+                }
+            }
             if !st.accounts.is_empty() {
                 l.section(tr("Accounts"));
                 for (p, seat) in st.accounts.iter().zip(seats(&cfg.ai, &st.accounts)) {
@@ -402,7 +483,7 @@ fn rows(l: &mut List, p: Page) {
             for (i, u) in cfg.feeds.calendars.iter().enumerate() {
                 l.button(
                     &short_url(u),
-                    tr("Refreshes every half hour"),
+                    tr(if st.unread_calendars.contains(u) { "Could not be read. Use the secret address in iCal format" } else { "Refreshes every half hour" }),
                     tr("Remove"),
                     Act::Set(Rc::new(move |c| {
                         if i < c.feeds.calendars.len() {
@@ -445,6 +526,28 @@ fn rows(l: &mut List, p: Page) {
 
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
+
+fn glass_color(l: &mut List) {
+    let cur = l.ui.st.cfg.look.glass_color.clone();
+    let Some(q) = l.row(tr("Glass colour"), tr("Mixed into the glass itself"), 290.0) else { return };
+    let c = l.ui.c;
+    let choices = ["", "#1d4ed8", "#6d28d9", "#be185d", "#b91c1c", "#c2410c", "#a16207", "#15803d", "#0f766e"];
+    let mut x = q.right();
+    for hex in choices.iter().rev() {
+        let r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
+        x -= 31.0;
+        match smooth_core::color::Color::parse(hex) {
+            Some(col) => l.ui.p.circle(r.cx(), r.cy(), 10.0, col),
+            None => l.ui.p.ring(r.cx(), r.cy(), 9.0, 2.0, 1.0, c.dim, c.dim),
+        }
+        if *hex == cur {
+            l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
+        }
+        let v = hex.to_string();
+        let name = if hex.is_empty() { tr("None") } else { hex };
+        l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.look.glass_color = v.clone()))).role = Role::Radio(*hex == cur);
+    }
+}
 
 fn accent(l: &mut List) {
     let st = l.ui.st;

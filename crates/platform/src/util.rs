@@ -216,6 +216,17 @@ pub fn monitor_at(x: i32, y: i32) -> isize {
 }
 
 /// Open anything the shell can open: a path, a link, `ms-settings:` pages.
+/// Keep the PC from sleeping, with `Some(true)` the screen on too; `None` lets it rest again.
+/// Holds only as long as the calling thread lives.
+pub fn stay_awake(screen: Option<bool>) {
+    use windows::Win32::System::Power::{SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED};
+    let want = match screen {
+        None => ES_CONTINUOUS,
+        Some(false) => ES_CONTINUOUS | ES_SYSTEM_REQUIRED,
+        Some(true) => ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED,
+    };
+    unsafe { SetThreadExecutionState(want) };
+}
 pub fn open(target: &str) -> bool {
     run(target, "", false)
 }
@@ -358,4 +369,9 @@ mod tests {
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
+}
+
+/// 32 hex digits that nobody can guess, from the system's random source.
+pub fn secret() -> Option<String> {
+    unsafe { windows::Win32::System::Com::CoCreateGuid().ok().map(|g| format!("{:032x}", g.to_u128())) }
 }

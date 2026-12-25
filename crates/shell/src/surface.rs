@@ -4,7 +4,7 @@ use crate::state::{Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
+use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Glow, Lens, Marquee, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
@@ -58,6 +58,7 @@ struct Body {
     total: f32,
     scroll: f32,
     out: Out,
+    turn: u8,
 }
 
 impl Body {
@@ -78,7 +79,7 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default(), turn: 0 })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -108,6 +109,7 @@ impl Body {
             l.paint(self.area.w, h, k, |p| {
                 p.inner(rect(0.0, -y, self.area.w, self.total), |p| {
                     let mut ui = Ui::new(p, cx.st, cx.ctx);
+                    ui.c = cx.st.pal_of(w);
                     views::body(&mut ui, w);
                     *out = ui.out;
                 })
@@ -226,6 +228,8 @@ pub struct Page {
     size: Rect,
     body: Option<Body>,
     hover: Option<Frame>,
+    /// The hover of a picture that grows: light behind it, not a box around it.
+    light: Option<Glow>,
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
@@ -255,6 +259,7 @@ impl Page {
             size: Rect::default(),
             body: None,
             hover: None,
+            light: None,
             ring: None,
             focus: None,
             caret: None,
@@ -295,10 +300,14 @@ impl Page {
             for f in [self.hover.take(), self.ring.take(), self.focus.take()].into_iter().flatten() {
                 self.drop_part(&f.visual);
             }
+            if let Some(l) = self.light.take() {
+                self.drop_part(&l.visual);
+            }
         }
         let mut out = Out::default();
         self.chrome.paint(at.w, at.h, k, |p| {
             let mut ui = Ui::new(p, cx.st, cx.ctx);
+            ui.c = cx.st.pal_of(w);
             views::draw(&mut ui, w);
             out = ui.out;
         })?;
@@ -310,15 +319,23 @@ impl Page {
                 if swap || self.body.as_ref().is_none_or(|b| b.area != area || b.total != total) {
                     let was = self.body.take();
                     let mut b = Body::new(cx, &self.root, area, total)?;
+                    b.turn = self.out.turn;
                     if swap {
-                        b.scroll = 0.0;
+                        b.scroll = self.out.start.clamp(0.0, b.limit());
+                        glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
                         fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                         if let Some(old) = was {
                             self.retire(cx, old)?;
                         }
-                    } else if let Some(old) = was {
+                    } else if let Some(old) = was.as_ref().filter(|o| o.turn == b.turn) {
                         self.drop_part(&old.clip);
                         b.scroll = old.scroll.clamp(0.0, b.limit());
+                        glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
+                    } else {
+                        if let Some(old) = was {
+                            self.drop_part(&old.clip);
+                        }
+                        b.scroll = self.out.start.clamp(0.0, b.limit());
                         glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
                     }
                     // It must be in its place before it is seen for the first time.
@@ -578,6 +595,10 @@ impl Page {
         }
         let time = cx.motion.bloom();
         let Some(((x, y), (r, q))) = at.zip(self.spot(p).and_then(|s| Some((s.r, s.glow?)))).filter(|_| !time.is_zero()) else { return Ok(()) };
+        // A picture that gives way says enough by itself.
+        if matches!(p, Place::Chrome(_)) && self.spot(p).is_some_and(|s| s.pic.is_some()) {
+            return Ok(());
+        }
         let c = cx.st.pal.glow;
         let light = c.alpha((c.a * 3.2).min(0.5));
         // Above what is painted, below what moves.
@@ -659,8 +680,19 @@ impl Page {
                 f.at().is_some_and(|a| (a.w - r.w).abs() < 1.0 && (a.cx() - r.cx()).abs().min((a.cy() - r.cy()).abs()) < 1.0 && (a.cx() - r.cx()).hypot(a.cy() - r.cy()) < r.w.max(r.h) * 1.6)
             })
         };
+        let lit = p.is_some_and(|p| matches!(p, Place::Chrome(_)) && self.spot(p).is_some_and(|s| s.pic.is_some()));
+        if let (true, Some((_, r, _))) = (lit, glow) {
+            if self.light.is_none() {
+                let l = Glow::new(cx.gfx, cx.st.pal.accent)?;
+                self.root.Children()?.InsertAbove(&l.visual, &self.chrome.visual)?;
+                self.light = Some(l);
+            }
+            self.light.as_ref().unwrap().go(px(r, k), spring, time)?;
+        } else if let Some(l) = &self.light {
+            l.hide(time)?;
+        }
         let mut done = [false; 2];
-        match glow {
+        match glow.filter(|_| !lit) {
             Some((Place::Chrome(_), r, q)) => {
                 if self.hover.is_none() {
                     let f = Frame::new(cx.gfx, (self.size.w, self.size.h), 0.0, cx.st.pal.glow)?;
@@ -759,12 +791,26 @@ impl Page {
     }
 }
 
+/// What a view looks at; an island of several looks at all that they do.
+fn watched(st: &State, what: &What) -> u32 {
+    match what {
+        What::Island(i) => {
+            let group = st.cfg.bar.group_of(*i);
+            let joined = if group.len() > 1 { views::topic::VIEW } else { 0 };
+            group.into_iter().fold(joined, |all, m| all | views::topics(&What::Island(m)))
+        }
+        _ => views::topics(what),
+    }
+}
+
 pub struct Surface {
     pub what: What,
     key: views::Key,
     /// The list under the chrome changed since anyone asked: places have new numbers.
     pub swapped: bool,
     pub glass: Glass,
+    /// Is the glass the black one?
+    pub black: bool,
     pub page: Page,
     old: Vec<(Page, Instant)>,
     /// Where it is or is heading, in units of the interface.
@@ -778,14 +824,14 @@ impl Surface {
         if matches!(what, What::Menu(_)) {
             glass.over()?;
         }
-        glass.style(style, &cx.st.pal)?;
+        glass.style(style, &cx.st.pal_of(what))?;
         glass.set_anchor(anchor.0, anchor.1)?;
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
+        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, black: cx.st.black(what), page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
         s.glass.move_to(s.shape(cx, r), None)?;
         s.page.paint(cx, &s.glass, what, r, false)?;
         Ok(s)
     }
-    fn shape(&self, cx: &Cx, r: Rect) -> Shape {
+    pub fn shape(&self, cx: &Cx, r: Rect) -> Shape {
         Shape { rect: px(r, cx.scale), radius: views::radius(&self.what, r.h) * cx.scale }
     }
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
@@ -831,15 +877,23 @@ impl Surface {
             let was = std::mem::replace(&mut self.page, next);
             was.leave(out)?;
             self.old.push((was, Instant::now() + out));
-        } else if sized || other || dirty & views::topics(what) != 0 {
+        } else if sized || other || dirty & watched(cx.st, what) != 0 {
+            let (w, h) = (self.page.size.w, self.page.size.h);
             self.page.paint(cx, &self.glass, what, r, false)?;
+            // An island that opens or closes brings its content in softly.
+            let leap = (px(r, cx.scale).w - w).abs() > 30.0 * cx.scale || px(r, cx.scale).h != h;
+            let into = cx.motion.content_in();
+            if leap && matches!(what, What::Island(_)) && !into.is_zero() {
+                fade(&self.page.root, Some(0.35), 1.0, into, Duration::ZERO)?;
+            }
         }
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
     }
     /// Colours or sizes changed: start over, without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
-        self.glass.style(style, &cx.st.pal)?;
+        self.glass.style(style, &cx.st.pal_of(&self.what))?;
+        self.black = cx.st.black(&self.what);
         for (p, _) in self.old.drain(..) {
             p.remove(&self.glass);
         }

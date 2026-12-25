@@ -104,6 +104,12 @@ fn plan_limits() {
         ],
         |t| drop(usage::codex(t, 0)),
     );
+    feed(&[r#"{"five_hour":{"utilization":34,"resets_at":"2027-01-01T00:00:00+00:00"},"limits":[{"kind":"weekly_scoped","percent":9,"scope":{"model":{"display_name":"x"}}}]}"#], |t| {
+        usage::claude_account(t, 1_782_290_000).into_iter().for_each(look)
+    });
+    feed(&[r#"{"response":{"groups":[{"displayName":"g","buckets":[{"window":"weekly","remainingFraction":0.5,"resetTime":"2027-01-01T00:00:00Z"}]}]}}"#], |t| {
+        usage::antigravity(t, 1_782_290_000).into_iter().for_each(look)
+    });
 }
 
 #[test]
@@ -120,7 +126,7 @@ fn typed_text() {
     let text = toml_of(&config::Config::default());
     feed(&[&text], |t| {
         let c = config::Config::parse(t);
-        assert!(c.bar.order.contains(&config::Island::Apps) && (0.3..=0.95).contains(&c.look.tint));
+        assert!(c.bar.order.contains(&config::Island::Apps) && (0.0..=0.95).contains(&c.look.tint));
     });
 }
 

@@ -35,25 +35,54 @@ fn status(code: u32) -> HRESULT {
     HRESULT(0x8019_0000u32 as i32 | code as i32)
 }
 
+/// A question with a key in it: `headers` are lines separated by `\r\n`, and with a `body` it is a POST.
+/// Plain HTTP is allowed to this computer only, and nobody is followed elsewhere with the key.
+pub fn ask(url: &str, headers: &str, body: Option<&str>) -> Result<String> {
+    request(url, headers, body, true, LIMIT, |_| {}).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
 /// Not more than about `limit` bytes. `so_far` hears how many there are.
-pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+pub fn fetch(url: &str, limit: usize, so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+    request(url, "", None, false, limit, so_far)
+}
+
+fn request(url: &str, headers: &str, body: Option<&str>, private: bool, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
     unsafe {
         let wide: Vec<u16> = url.encode_utf16().collect();
         let mut u = URL_COMPONENTS { dwStructSize: size_of::<URL_COMPONENTS>() as u32, dwHostNameLength: u32::MAX, dwUrlPathLength: u32::MAX, ..Default::default() };
         WinHttpCrackUrl(&wide, 0, &mut u)?;
-        // Nothing the shell fetches has a reason to travel unencrypted.
-        if u.nScheme != WINHTTP_INTERNET_SCHEME_HTTPS {
+        // Nothing has a reason to travel unencrypted, unless it never leaves this computer.
+        let secure = u.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS;
+        let local = private && (url.starts_with("http://127.0.0.1:") || url.starts_with("https://127.0.0.1:"));
+        if !secure && !local {
             return Err(E_INVALIDARG.into());
         }
         let host = HSTRING::from_wide(std::slice::from_raw_parts(u.lpszHostName.0, u.dwHostNameLength as usize));
         let path = HSTRING::from_wide(std::slice::from_raw_parts(u.lpszUrlPath.0, wide.as_ptr_range().end.offset_from(u.lpszUrlPath.0) as usize));
         let agent = HSTRING::from(concat!("Smooth/", env!("CARGO_PKG_VERSION")));
-        let s = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, None, None, 0))?;
+        let s = Handle::new(WinHttpOpen(&agent, if local { WINHTTP_ACCESS_TYPE_NO_PROXY } else { WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY }, None, None, 0))?;
         WinHttpSetTimeouts(s.0, 5000, 5000, 5000, 10000)?;
         // No compression: with it, reading fails on some machines, and the documents are small.
         let c = Handle::new(WinHttpConnect(s.0, &host, u.nPort, 0))?;
-        let r = Handle::new(WinHttpOpenRequest(c.0, w!("GET"), &path, None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
-        WinHttpSendRequest(r.0, None, None, 0, 0, 0)?;
+        let verb = if body.is_some() { w!("POST") } else { w!("GET") };
+        let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
+        let r = Handle::new(WinHttpOpenRequest(c.0, verb, &path, None, None, std::ptr::null(), flags))?;
+        if private {
+            WinHttpSetOption(Some(r.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()))?;
+        }
+        if local && secure {
+            // A server on this computer signs its own certificate; nothing else is let off.
+            let lax = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID;
+            WinHttpSetOption(Some(r.0), WINHTTP_OPTION_SECURITY_FLAGS, Some(&lax.to_ne_bytes()))?;
+        }
+        if !headers.is_empty() {
+            let lines: Vec<u16> = headers.encode_utf16().collect();
+            WinHttpAddRequestHeaders(r.0, &lines, WINHTTP_ADDREQ_FLAG_ADD)?;
+        }
+        match body {
+            Some(b) => WinHttpSendRequest(r.0, None, Some(b.as_ptr() as _), b.len() as u32, b.len() as u32, 0)?,
+            None => WinHttpSendRequest(r.0, None, None, 0, 0, 0)?,
+        }
         WinHttpReceiveResponse(r.0, std::ptr::null_mut())?;
         let (mut code, mut n) = (0u32, 4u32);
         WinHttpQueryHeaders(r.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, None, Some(&mut code as *mut _ as _), &mut n, std::ptr::null_mut())?;

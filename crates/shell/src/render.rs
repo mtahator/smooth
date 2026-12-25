@@ -83,6 +83,34 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "bar-top" | "bar-top-open" => {
+            st.cfg.bar.second = true;
+            (st.code, st.track) = (None, None);
+            st.cfg.bar.other = vec![Island::Pill, Island::Cpu, Island::Ai];
+            st.cfg.bar.stand(Island::Status, smooth_core::config::Zone::Right);
+            st.cfg.bar.stand(Island::Cpu, smooth_core::config::Zone::Left);
+            st.cfg.bar.stand(Island::Ai, smooth_core::config::Zone::Right);
+            if name == "bar-top-open" {
+                st.peek = Some(Island::Pill);
+            }
+            return Some(vec![]);
+        }
+        "bar-joined" => {
+            st.cfg.bar.order.insert(0, Island::Weather);
+            st.cfg.bar.join(Island::Cpu, Island::Ai);
+            st.cfg.bar.join(Island::Memory, Island::Cpu);
+            return Some(vec![]);
+        }
+        "bar-arrange" => {
+            st.arrange = true;
+            st.cfg.bar.order.insert(0, Island::Weather);
+            (st.code, st.track) = (None, None);
+            return Some(vec![]);
+        }
+        "bar-peek" => {
+            st.peek = Some(Island::Ai);
+            return Some(vec![]);
+        }
         "home" => What::Home,
         "month" => {
             st.month = true;
@@ -150,6 +178,77 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
+        "clock" => What::Clock,
+        "plan" | "plan-flow" | "plan-full" | "plan-board" | "plan-notes" | "plan-gantt" | "plan-gantt-full" | "plan-work" | "plan-work-full" | "plan-board-full" => {
+            let today = st.day;
+            let id = st.plan.add_project("Launch the new website", Some(today.add(12)));
+            let step = |p: &mut smooth_core::plan::Plan, t: &str, after: Option<u64>| p.add_task(id, t, None, after).unwrap_or(0);
+            let brief = step(&mut st.plan, "Write the brief", None);
+            let design = step(&mut st.plan, "Design the pages", Some(brief));
+            let text = step(&mut st.plan, "Write the text", Some(brief));
+            let build = step(&mut st.plan, "Build it", Some(design));
+            st.plan.link(id, text, build);
+            step(&mut st.plan, "Test on phones", Some(build));
+            st.plan.finish(id, brief, true, today.add(-3));
+            st.plan.finish(id, design, true, today.add(-1));
+            st.plan.add_project("Move to the new flat", None);
+            st.plan_at = Some(id);
+            st.plan_tab = match name {
+                "plan-flow" => PlanTab::Flow,
+                "plan-gantt" | "plan-gantt-full" => PlanTab::Gantt,
+                "plan-notes" => PlanTab::Notes,
+                _ => PlanTab::Tree,
+            };
+            st.plan.add_part(id, Some(build), "Home page", None, today);
+            st.plan.add_part(id, Some(build), "Contact form", Some(today.add(6)), today);
+            st.plan.set_note(id, None, "Keep it to five pages at most.\nThe old address has to lead to the new one.\n\nAsk about the photos before Friday, and whether the old text may be used again where nothing better has been written yet.");
+            st.plan_full = name.ends_with("-full");
+            if name.starts_with("plan-gantt") {
+                for (t, days) in [(brief, 3), (design, 4), (text, 6), (build, 5)] {
+                    if let Some(x) = st.plan.project_mut(id).and_then(|p| p.tasks.iter_mut().find(|x| x.id == t)) {
+                        x.days = days;
+                    }
+                }
+                st.plan_pick = Some(text);
+                let name = st.plan.project(id).and_then(|p| p.task(text)).map(|t| t.title.clone()).unwrap_or_default();
+                st.drafts.insert(Field::Rename, smooth_core::edit::TextBox::new(&name));
+            }
+            if name.starts_with("plan-work") {
+                st.plan_at = Some(WORK);
+                let day = st.today();
+                for (i, (what, from, to)) in [("Plan the week #planning", 9 * 60, 9 * 60 + 40), ("Fix the sign-in page #site", 9 * 60 + 50, 11 * 60 + 35), ("Calls #clients", 13 * 60, 13 * 60 + 45), ("Fix the sign-in page #site", 14 * 60, 15 * 60 + 10)].into_iter().enumerate() {
+                    for back in [(i as i64 % 3) + 1, 0] {
+                        st.work.start(what, day.add(-back).at(from + back * 7));
+                        st.work.stop(day.add(-back).at(to + back * 13));
+                    }
+                }
+                st.work.start("نوشتن متن سایت #site", day.at(15 * 60 + 30));
+                st.now = st.now.max(day.at(16 * 60 + 29));
+            }
+            if name.starts_with("plan-board") {
+                st.plan_at = Some(BOARD);
+            }
+            let note = st.plan.note(id, None).unwrap_or("").to_string();
+            let note = if name == "plan-notes" { "# Launch plan\nKeep it **short**, with *care* and ~~noise~~ ==focus== #site/v2\n- the old address leads to the new one\n  - and `301` stays\n1. photos\n2. text\n- [ ] ask about the photos\n- [x] book the room\n> quality before speed\n---\n## یادداشت فارسی\nاین یک متن **پررنگ** و *کج* با برچسب #کار است.\n- مورد اول\n- [ ] تماس با چاپخانه\n$$\nx = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}\n$$\n$$\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}$$\nand inline $E = mc^2$ here".to_string() } else { note };
+            st.drafts.insert(Field::Notes, smooth_core::edit::TextBox::new(&note));
+            What::Plan
+        }
+        "clock-3" | "clock-month" => {
+            st.cfg.general.cal_view = if name == "clock-3" { smooth_core::config::CalView::Three } else { smooth_core::config::CalView::Month };
+            // A day with more than fits, to see that it is said.
+            let day = st.day.add(1);
+            st.events.extend((0..23i64).map(|i| Event { title: format!("Task {i}"), start: day.at(480 + i * 30), end: day.at(510 + i * 30), ..Default::default() }));
+            st.events.sort_by_key(|e| e.start);
+            What::Clock
+        }
+        "clock-event" => {
+            st.events[0].notes = "Go through the new screens.\nBring the printouts.".into();
+            st.events[0].link = "https://meet.example/abc".into();
+            st.events[0].guests = vec!["Ola".into(), "Marek".into()];
+            st.events[0].calendar = "Work".into();
+            st.picked = Some((st.day, st.events[0].start, st.events[0].title.clone()));
+            What::Clock
+        }
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
@@ -285,7 +384,8 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                     });
                     if let Some((a, h)) = out.body {
                         p.clip(a);
-                        p.inner(rect(a.x, a.y, a.w, h), |p| views::body(&mut Ui::new(p, &st, ctx), &what));
+                        let by = out.start.clamp(0.0, (h - a.h).max(0.0));
+                        p.inner(rect(a.x, a.y - by, a.w, h), |p| views::body(&mut Ui::new(p, &st, ctx), &what));
                         p.unclip();
                     }
                 })?;
@@ -339,13 +439,13 @@ fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
 }
 
-fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
+fn glass(p: &mut Painter, pal: &Palette, r: Rect, radius: f32) {
     for i in (1..=14).rev() {
         let g = i as f32 * 1.6;
-        p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 }));
+        p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if pal.dark { 0.018 } else { 0.007 }));
     }
-    p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
-    p.stroke(r, radius, 1.0, st.pal.rim);
+    p.fill_gradient(r, radius, &pal.sheen(), false);
+    p.stroke(r, radius, 1.0, pal.rim);
 }
 
 /// One view the way the compositor would show it.
@@ -353,6 +453,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     let mut out = Out::default();
     p.inner(r, |p| {
         let mut ui = Ui::new(p, st, ctx);
+        ui.c = st.pal_of(w);
         views::draw(&mut ui, w);
         out = ui.out;
         if let Some((r, q)) = out.ring {
@@ -378,7 +479,8 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         }
         if let Some((r, h)) = out.body {
             p.clip(r);
-            p.inner(rect(r.x, r.y, r.w, h), |p| {
+            let by = out.start.clamp(0.0, (h - r.h).max(0.0));
+            p.inner(rect(r.x, r.y - by, r.w, h), |p| {
                 let mut ui = Ui::new(p, st, ctx);
                 views::body(&mut ui, w);
                 let o = ui.out;
@@ -398,6 +500,11 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
+        // Two bars: a short screen with one at each edge.
+        None if st.cfg.bar.second => {
+            ctx.h = 240.0;
+            (1920.0, ctx.h)
+        }
         None => (1920.0, 130.0),
         Some(x) => {
             let s = views::size(st, sh, ctx, x);
@@ -416,13 +523,13 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
-                    glass(p, st, r, views::radius(&what, r.h));
+                    glass(p, &st.pal_of(&what), r, views::radius(&what, r.h));
                     view(p, st, ctx, &what, r);
                 }
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(x, r.h));
+                glass(p, &st.pal, r, views::radius(x, r.h));
                 view(p, st, ctx, x, r);
             }
         }
@@ -434,7 +541,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
 fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     let mut cfg = Config::default();
     cfg.general.name = "Ada".into();
-    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
+    cfg.bar.order = vec![Island::Wallpaper, Island::Github, Island::Cpu, Island::Memory, Island::Status, Island::Sound, Island::Battery, Island::Awake, Island::Clock, Island::Pill, Island::Apps, Island::Todo, Island::Ai, Island::Disk];
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
@@ -463,7 +570,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         }
         st.wallpaper = Some(Bitmap::new(p.w, p.h, p.bgra));
     }
-    st.pal = Palette::new(dark, st.accent, st.cfg.look.tint);
+    st.pal = palette(dark, st.accent, &st.cfg.look);
     let app = |id: &str, name: &str, t: &str| os::apps::App { id: id.into(), name: name.into(), target: t.into(), ..Default::default() };
     st.apps = vec![
         app("Microsoft.Windows.Explorer", "Explorer", ""),
@@ -582,7 +689,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     }
     st.stash.items[1].pinned = true;
     st.todos = [("Send the invoice", false), ("Water the plants", false), ("Book train tickets", true)].iter().map(|t| Todo { text: t.0.into(), done: t.1, day }).collect();
-    let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), all_day: false };
+    let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), all_day: false, ..Default::default() };
     st.events = vec![ev("Design review", "Small room", 0, 990, 45), ev("Dinner with Ola", "", 0, 1140, 90), ev("Dentist", "", 2, 600, 30), ev("Release day", "", 4, 540, 60)];
     st.own = vec![OwnEvent { title: "Call the bank".into(), start: day.at(17 * 60 + 30) }];
     st.weather = Some(Weather {
@@ -601,7 +708,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         plan("claude", "Claude", "Claude", vec![win("", 58.0, 7200, 18000), win("", 34.0, 4 * 86400, 7 * 86400)], 0),
         plan("codex", "Codex", "Codex", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
     ];
-    st.found = crate::jobs::Found { t3: Some(2), own: vec![] };
+    st.found = crate::jobs::Found { t3: Some(2), own: vec![], ..Default::default() };
     st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
     for d in 0..7 {
         for (i, a) in ids.iter().enumerate().take(5) {

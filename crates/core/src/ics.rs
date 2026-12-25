@@ -1,7 +1,7 @@
 //! Reads calendars in iCalendar form and lists what happens between two days.
 use crate::date::{Date, DAY};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Event {
     pub title: String,
     pub place: String,
@@ -9,6 +9,13 @@ pub struct Event {
     pub start: i64,
     pub end: i64,
     pub all_day: bool,
+    /// The description, without markup.
+    pub notes: String,
+    /// Where to join, or a page about it.
+    pub link: String,
+    pub guests: Vec<String>,
+    /// The name of the calendar it is from.
+    pub calendar: String,
 }
 
 #[derive(Default, Clone)]
@@ -22,10 +29,38 @@ struct Raw {
     recurrence_id: Option<i64>,
     uid: String,
     cancelled: bool,
+    notes: String,
+    link: String,
+    guests: Vec<String>,
 }
 
 fn unescape(s: &str) -> String {
     s.replace("\\n", " ").replace("\\N", " ").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\").trim().to_string()
+}
+
+/// A description as it is read: its lines kept, its markup gone.
+fn notes(s: &str) -> String {
+    let s = s.replace("\\n", "\n").replace("\\N", "\n").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\");
+    let s = s.replace("<br>", "\n").replace("<br/>", "\n").replace("</p>", "\n").replace("</li>", "\n");
+    let (mut out, mut tag) = (String::new(), false);
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // Only what looks like a tag: "a < b" stays.
+            '<' if chars.peek().is_some_and(|n| n.is_ascii_alphabetic() || *n == '/') => tag = true,
+            '>' if tag => tag = false,
+            _ if !tag => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    out.trim().chars().take(1200).collect()
+}
+
+/// The first web address in a text.
+fn address(s: &str) -> Option<&str> {
+    let s = &s[s.find("https://")?..];
+    Some(&s[..s.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"')).unwrap_or(s.len())])
 }
 
 /// `20261224T150000Z`, `20261224T150000`, `20261224`. Returns local seconds and "is a whole day".
@@ -48,14 +83,22 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
     let mut raws: Vec<Raw> = Vec::new();
     let mut cur: Option<Raw> = None;
     let mut nested = 0;
+    let mut calendar = String::new();
     for line in unfolded.lines() {
-        let Some((head, val)) = line.split_once(':') else { continue };
+        // A quoted parameter may hold a colon of its own.
+        let mut quoted = false;
+        let colon = line.find(|c| {
+            quoted ^= c == '"';
+            c == ':' && !quoted
+        });
+        let Some((head, val)) = colon.map(|i| (&line[..i], &line[i + 1..])) else { continue };
         let name = head.split(';').next().unwrap_or("").to_ascii_uppercase();
         match (name.as_str(), val) {
             ("BEGIN", "VEVENT") => cur = Some(Raw::default()),
             ("END", "VEVENT") => raws.extend(cur.take()),
             ("BEGIN", _) if cur.is_some() => nested += 1,
             ("END", _) if cur.is_some() => nested -= 1,
+            ("X-WR-CALNAME", v) => calendar = unescape(v),
             _ => {}
         }
         let Some(r) = cur.as_mut().filter(|_| nested == 0) else { continue };
@@ -68,6 +111,14 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
             "EXDATE" => r.skip.extend(val.split(',').filter_map(|v| stamp(v, to_local)).map(|s| s.0)),
             "RECURRENCE-ID" => r.recurrence_id = stamp(val, to_local).map(|s| s.0),
             "UID" => r.uid = val.to_string(),
+            "DESCRIPTION" => r.notes = notes(val),
+            "X-GOOGLE-CONFERENCE" => r.link = val.to_string(),
+            "URL" if r.link.is_empty() => r.link = val.to_string(),
+            "ATTENDEE" => {
+                let name = head.split_once("CN=").map(|p| p.1.split(';').next().unwrap_or("").trim_matches('"'));
+                let name = name.filter(|n| !n.is_empty()).unwrap_or_else(|| val.trim_start_matches("mailto:"));
+                r.guests.push(name.to_string());
+            }
             "STATUS" => r.cancelled = val.eq_ignore_ascii_case("CANCELLED"),
             _ => {}
         }
@@ -84,7 +135,8 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
         let mut push = |s: i64| {
             let gone = r.skip.contains(&s) || r.recurrence_id.is_none() && moved.iter().any(|m| m.0 == r.uid && m.1 == s);
             if !gone && s < hi && (s + len > lo || s >= lo) {
-                out.push(Event { title: r.title.clone(), place: r.place.clone(), start: s, end: s + len, all_day });
+                let link = if r.link.is_empty() { address(&r.place).or_else(|| address(&r.notes)).unwrap_or("").to_string() } else { r.link.clone() };
+                out.push(Event { title: r.title.clone(), place: r.place.clone(), start: s, end: s + len, all_day, notes: r.notes.clone(), link, guests: r.guests.clone(), calendar: calendar.clone() });
             }
         };
         if r.rule.is_empty() || r.recurrence_id.is_some() {
@@ -250,6 +302,14 @@ mod tests {
         assert_eq!(days("BYDAY=TU;BYSETPOS=2"), ["2026-12-08", "2027-01-12"], "the second Tuesday");
         assert_eq!(days("BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1"), ["2026-12-31", "2027-01-29"], "the last working day");
         assert_eq!(days("BYDAY=SA,SU;BYSETPOS=1,-1;COUNT=3"), ["2026-12-05", "2026-12-27", "2027-01-02"]);
+    }
+    #[test]
+    fn what_there_is_to_know() {
+        let t = "BEGIN:VCALENDAR\nX-WR-CALNAME:Work\nBEGIN:VEVENT\nSUMMARY:x\nDTSTART:20261224T100000\nDESCRIPTION:<p>a < b</p>\\nJoin https://meet.example/abc now\nATTENDEE;CN=\"Ada: the first\";X=1:mailto:ada@example.com\nATTENDEE:mailto:bo@example.com\nEND:VEVENT\nEND:VCALENDAR";
+        let e = &events(t, Date::new(2026, 12, 24), Date::new(2026, 12, 25), &|x| x)[0];
+        assert_eq!((e.calendar.as_str(), e.link.as_str()), ("Work", "https://meet.example/abc"));
+        assert_eq!(e.notes, "a < b\n\nJoin https://meet.example/abc now");
+        assert_eq!(e.guests, ["Ada: the first", "bo@example.com"]);
     }
     #[test]
     fn garbage_is_harmless() {

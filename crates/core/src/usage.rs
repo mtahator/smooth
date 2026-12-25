@@ -101,6 +101,27 @@ pub fn seats(cfg: &Ai, plans: &[Plan]) -> Vec<Seat> {
         .collect()
 }
 
+/// Where an account comes: as arranged, and until then Claude, Codex, Antigravity, the rest.
+pub fn rank(cfg: &Ai, id: &str) -> usize {
+    let usual = match id {
+        "claude" => 0,
+        "codex" => 1,
+        "antigravity" => 2,
+        _ => 3,
+    };
+    cfg.order.iter().position(|x| x == id).unwrap_or(cfg.order.len() + usual)
+}
+
+/// The order with `id` moved one place up or down among `shown`.
+pub fn moved(shown: &[String], id: &str, down: bool) -> Vec<String> {
+    let mut v = shown.to_vec();
+    if let Some(i) = v.iter().position(|x| x == id) {
+        let j = if down { (i + 1).min(v.len() - 1) } else { i.saturating_sub(1) };
+        v.swap(i, j);
+    }
+    v
+}
+
 /// The same account can be read in more than one way: keep the newest numbers, in the order of first sight.
 pub fn merge(all: Vec<Plan>) -> Vec<Plan> {
     let mut out: Vec<Plan> = vec![];
@@ -220,6 +241,55 @@ pub fn t3(json: &str) -> Option<Plan> {
     })
 }
 
+/// What Anthropic answers about a signed-in account. Its numbers are per cent used.
+pub fn claude_account(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let win = |w: &Value, used: &str, label: &str, length: i64| {
+        Some(Window { label: label.into(), used: num(w, &[used])? as f32, resets_at: w.get("resets_at").and_then(moment).unwrap_or(0), length })
+    };
+    let mut windows: Vec<_> = [("five_hour", "", 5 * 3600), ("seven_day", "", 7 * DAY)]
+        .into_iter()
+        .filter_map(|(k, label, length)| win(v.get(k)?, "utilization", label, length))
+        .collect();
+    // Limits on single models are listed here; older answers name them one by one.
+    let scoped = v.get("limits").and_then(Value::as_array).into_iter().flatten().filter_map(|w| {
+        let model = w.pointer("/scope/model/display_name")?.as_str()?;
+        (w.get("kind")?.as_str()? == "weekly_scoped").then(|| win(w, "percent", model, 7 * DAY))?
+    });
+    let before = windows.len();
+    windows.extend(scoped);
+    if windows.len() == before {
+        windows.extend([("seven_day_opus", "Opus"), ("seven_day_sonnet", "Sonnet")].into_iter().filter_map(|(k, label)| win(v.get(k)?, "utilization", label, 7 * DAY)));
+    }
+    (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
+}
+
+/// What the Antigravity on this PC answers: a summary by groups of models, or else model by model.
+/// It says what is left, as a fraction; one it says nothing about is unknown, not empty.
+pub fn antigravity(json: &str, seen: i64) -> Option<Plan> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    let v = v.get("response").or_else(|| v.get("summary")).unwrap_or(&v);
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let win = |w: &Value, label: String, length: i64| {
+        let left = num(w, &["remainingFraction"]).or_else(|| num(w.get("remaining")?, &["remainingFraction"]))?;
+        Some(Window { label, used: ((1.0 - left) * 100.0).clamp(0.0, 100.0) as f32, resets_at: w.get("resetTime").and_then(moment).unwrap_or(0), length })
+    };
+    let list = |v: Option<&Value>| v.and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut windows = vec![];
+    for g in list(v.get("groups")) {
+        for b in list(g.get("buckets")) {
+            let length = if text(&b, "window") == "weekly" || text(&b, "bucketId").ends_with("weekly") { 7 * DAY } else { 5 * 3600 };
+            windows.extend(win(&b, text(&g, "displayName"), length));
+        }
+    }
+    if windows.is_empty() {
+        for m in list(v.pointer("/userStatus/cascadeModelConfigData/clientModelConfigs")) {
+            windows.extend(m.get("quotaInfo").and_then(|q| win(q, text(&m, "label"), 5 * 3600)));
+        }
+    }
+    (!windows.is_empty()).then(|| Plan { id: "antigravity".into(), name: "Antigravity".into(), maker: "Antigravity".into(), windows, seen, spare: 0 })
+}
+
 /// Numbers somebody writes down for us: one account, a list of them, or `{"accounts": […]}`.
 /// `{"name": "…", "windows": [{"label": "…", "used": 42, "of": 100, "resets_at": …, "minutes": 10080}]}`
 pub fn own(json: &str, from: &str, seen: i64) -> Vec<Plan> {
@@ -261,6 +331,22 @@ mod tests {
         assert_eq!(p.windows, [win(34.0, 1000, 18000), win(58.5, 2000, 7 * DAY)]);
         assert_eq!(claude(r#"{"rate_limits":{}}"#, 0), None);
         assert_eq!(claude("nope", 0), None);
+    }
+    #[test]
+    fn reads_a_claude_account() {
+        let p = claude_account(r#"{"five_hour":{"utilization":34.0,"resets_at":"1970-01-01T00:16:40.5+00:00"},"seven_day":{"utilization":58,"resets_at":null},"seven_day_opus":null,
+            "limits":[{"kind":"session","percent":34,"scope":null},{"kind":"weekly_scoped","percent":69,"scope":{"model":{"display_name":"Fable"}}}]}"#, 5).unwrap();
+        assert_eq!(p.windows[..2], [win(34.0, 1000, 18000), win(58.0, 0, 7 * DAY)]);
+        assert_eq!((p.windows.len(), p.windows[2].label.as_str(), p.windows[2].used), (3, "Fable", 69.0));
+        assert_eq!(claude_account(r#"{"error":{"type":"rate_limit_error"}}"#, 0), None);
+    }
+    #[test]
+    fn reads_antigravity() {
+        let p = antigravity(r#"{"response":{"groups":[{"displayName":"Gemini Models","buckets":[{"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.75},{"bucketId":"gemini-5h","window":"5h"}]}]}}"#, 1).unwrap();
+        assert_eq!((p.windows.len(), p.windows[0].label.as_str(), p.windows[0].used, p.windows[0].length), (1, "Gemini Models", 25.0, 7 * DAY));
+        let p = antigravity(r#"{"userStatus":{"cascadeModelConfigData":{"clientModelConfigs":[{"label":"Gemini Pro","quotaInfo":{"remainingFraction":0.5,"resetTime":"1970-01-02T00:00:00Z"}}]}}}"#, 1).unwrap();
+        assert_eq!((p.windows[0].used, p.windows[0].resets_at, p.windows[0].length), (50.0, DAY, 18000));
+        assert_eq!(antigravity("{}", 0), None);
     }
     #[test]
     fn reads_the_last_codex_line() {

@@ -3,6 +3,7 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
+use smooth_core::config::Island;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
@@ -89,6 +90,7 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             if st.update.newer().is_some() {
                 v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
             }
+            v.push(i(g::MORE, tr(if st.arrange { "Done arranging" } else { "Arrange the bar" }), Act::Arrange(!st.arrange)));
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                 i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
@@ -100,6 +102,38 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             ]);
             v
         }
+        Menu::Module(m) => {
+            let m = *m;
+            let mut v = vec![Some(Item { glyph: QUESTION, label: super::settings::island_name(m).into(), act: Act::None, bad: false }), None];
+            if st.cfg.bar.group_of(m).len() > 1 {
+                v.push(i(g::WINDOW, tr("Separate"), Act::Set(std::rc::Rc::new(move |c| {
+                    c.bar.tear(m);
+                }))));
+            }
+            v.push(bad(g::CLOSE, tr("Remove from the bar"), Act::Set(std::rc::Rc::new(move |c| c.bar.order.retain(|x| *x != m)))));
+            v.push(None);
+            v.push(i(g::CHECK, tr("Done arranging"), Act::Arrange(false)));
+            v
+        }
+        Menu::Add => {
+            let off: Vec<_> = Island::ALL.iter().copied().filter(|x| x.removable() && !st.cfg.bar.order.contains(x)).collect();
+            if off.is_empty() {
+                return vec![Some(Item { glyph: QUESTION, label: tr("Everything is on the bar").into(), act: Act::None, bad: false })];
+            }
+            off.into_iter().map(|x| i(g::ADD, super::settings::island_name(x), Act::Set(std::rc::Rc::new(move |c| c.bar.order.push(x))))).collect()
+        }
+        Menu::Awake => {
+            let timed = st.awake_until.is_some();
+            let off = !timed && !st.cfg.general.awake;
+            let mark = |on: bool, other| if on { g::CHECK } else { other };
+            let screen = st.cfg.general.awake_screen;
+            let mut v = vec![i(mark(off, g::MOON), tr("Let it sleep"), Act::Awake(None)), i(mark(st.cfg.general.awake, g::CAFE), tr("Until I switch it off"), Act::Awake(Some(0)))];
+            for (m, label) in [(30, tr("For 30 minutes")), (60, tr("For 1 hour")), (120, tr("For 2 hours")), (240, tr("For 4 hours"))] {
+                v.push(i(g::TIMER, label, Act::Awake(Some(m))));
+            }
+            v.extend([None, i(mark(screen, g::SCREEN), tr("Keep the screen on"), Act::Set(std::rc::Rc::new(move |c| c.general.awake_screen = !screen)))]);
+            v
+        }
         Menu::Power => vec![
             i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
             i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
@@ -108,7 +142,22 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
             i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
         ],
-        Menu::Tray(pid) => vec![bad(g::STOP, tr("End task"), Act::EndProcess(*pid))],
+        Menu::Tray(hwnd, uid) => {
+            let Some((n, t)) = st.tray.iter().enumerate().find(|(_, t)| (t.hwnd, t.uid) == (*hwnd, *uid)) else { return vec![] };
+            // The first line of what it says about itself names it well enough.
+            let name: String = t.tip.lines().next().unwrap_or("").chars().take(34).collect();
+            let mut v = vec![];
+            if !name.is_empty() {
+                v.extend([Some(Item { glyph: QUESTION, label: name, act: Act::None, bad: false }), None]);
+            }
+            v.push(i(g::WINDOW, tr("Open"), Act::Tray(n)));
+            v.push(i(g::MORE, tr("The program's own menu"), Act::TrayMenu(n)));
+            let pid = smooth_platform::tray::owner_pid(t);
+            if !smooth_platform::wins::is_shell(pid) {
+                v.extend([None, bad(g::STOP, tr("End task"), Act::EndProcess(pid))]);
+            }
+            v
+        }
         Menu::Stash(id) => {
             let Some(x) = st.stash.items.iter().find(|i| i.id == *id) else { return vec![] };
             let mut v = vec![
