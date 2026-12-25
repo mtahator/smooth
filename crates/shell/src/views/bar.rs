@@ -5,7 +5,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Ai, Count, Detail, Edge, Island};
+use smooth_core::config::{Ai, Count, Detail, Edge, Island, View};
 use smooth_core::date::{countdown, minutes, span, Date};
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{long_date, plural, tr, weekday_short};
@@ -92,6 +92,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         let mut measure = Flow { ui: None, sh, c, x, h };
         island(&mut measure, st, ctx, m);
         let w = measure.x - x;
+        let spots = ui.out.spots.len();
         if st.arrange && !m.part() && !matches!(m, Island::Pill | Island::Apps) {
             // While arranging, a click does nothing and the right button says what can be done.
             let a = if group.len() == 1 { ui.p.area() } else { rect(x, 0.0, w, h) };
@@ -107,6 +108,14 @@ pub fn draw(ui: &mut Ui, i: Island) {
             s.tip = (m == Island::Ai && st.cfg.ai.detail == Detail::Rings && !small(st, m)).then(|| s.detail.clone());
         }
         island(&mut Flow { ui: Some(ui), sh, c, x, h }, st, ctx, m);
+        // A right click anywhere on an island says how that one should stand.
+        if !matches!(m, Island::Pill | Island::Apps) {
+            for s in &mut ui.out.spots[spots..] {
+                if matches!(s.alt, Act::None | Act::Open(What::Menu(Menu::Bar))) {
+                    s.alt = Act::Open(What::Menu(Menu::Module(m)));
+                }
+            }
+        }
         x += w;
     }
     if st.arrange && i != Island::Pill {
@@ -130,12 +139,24 @@ pub fn member(st: &State, sh: &Shared, ctx: Ctx, i: Island, x: f32) -> Island {
 }
 /// Resting as a small circle: it opens when pointed at.
 pub fn small(st: &State, i: Island) -> bool {
-    st.cfg.bar.compact && !st.cfg.bar.group_of(i).iter().any(|m| m.fixed()) && !i.fixed() && st.peek != st.cfg.bar.group_of(i).first().copied()
+    match st.cfg.bar.view(i) {
+        View::Open => false,
+        View::Small => true,
+        // Joined ones open together, under the pointer.
+        View::Auto => st.peek != st.cfg.bar.group_of(i).first().copied(),
+    }
 }
 
 /// The little that a resting island still shows.
 fn seed(f: &mut Flow, st: &State, i: Island) {
     let c = f.c;
+    // Screen time is its number; a picture of the app would not say how long.
+    if i == Island::ScreenTime {
+        f.gap(12.0);
+        f.text(&span(st.screen.total(Date::of(st.now))), 12.5, 600, c.text);
+        f.gap(12.0);
+        return;
+    }
     let pad = (f.h - 24.0) / 2.0;
     f.x += pad;
     f.add(24.0, |ui, r| match i {
@@ -156,10 +177,6 @@ fn seed(f: &mut Flow, st: &State, i: Island) {
         },
         Island::Network => ui.p.icon(g::NETWORK, r, 15.0, if st.stats.down > 1024.0 { c.accent } else { c.text }),
         Island::Github => ui.p.icon(g::CODE, r, 14.0, c.text),
-        Island::ScreenTime => match st.screen.top(Date::of(st.now), 1).into_iter().next() {
-            Some((id, _)) => ui.picture(&IconRef::App(id), r.center(20.0, 20.0)),
-            None => ui.p.icon(g::TIMER, r, 15.0, c.text),
-        },
         Island::Wallpaper => {
             let r = r.center(26.0, 26.0);
             match &st.wallpaper {
@@ -429,8 +446,10 @@ fn face(f: &mut Flow, st: &State, i: Island) {
         Island::Battery => match &st.battery {
             Some(b) => {
                 f.icon(battery_glyph(b), 17.0, if b.percent <= 10 && !b.plugged { c.bad } else { c.text });
-                f.gap(3.0);
-                f.sized(&format!("{}%", b.percent), "88%", 12.5, 400, c.dim);
+                if !small(st, i) {
+                    f.gap(3.0);
+                    f.sized(&format!("{}%", b.percent), "88%", 12.5, 400, c.dim);
+                }
             }
             // A machine without one runs from the socket.
             None => f.icon(g::POWER, 14.0, c.faint),
@@ -439,15 +458,17 @@ fn face(f: &mut Flow, st: &State, i: Island) {
             let left = st.awake_until.map(|t| ((t - st.now).max(0) + 59) / 60);
             let on = left.is_some() || st.cfg.general.awake;
             f.icon(g::CAFE, 15.0, if on { c.warn } else { c.faint });
-            if let Some(m) = left {
+            if let Some(m) = left.filter(|_| !small(st, i)) {
                 f.gap(5.0);
                 f.text(&format!("{m} min"), 12.0, 600, c.warn);
             }
         }
         _ => {
             let day = Date::of(st.now);
-            f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
-            f.gap(7.0);
+            if !small(st, i) {
+                f.text(&format!("{} {}", weekday_short(day.weekday()), day.d), 13.0, 400, c.dim);
+                f.gap(7.0);
+            }
             f.sized(&st.clock(minutes(st.now)), &st.clock(20 * 60), 13.5, 600, c.text);
         }
     }
@@ -455,7 +476,8 @@ fn face(f: &mut Flow, st: &State, i: Island) {
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
-    if small(st, i) {
+    // The keys of the system keep their place to be clicked, and only say less.
+    if small(st, i) && !i.part() {
         return seed(f, st, i);
     }
     match i {
@@ -522,7 +544,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.add(24.0, |ui, r| rings(ui, st, r));
                 f.x += (f.h - 24.0) / 2.0;
                 // Opened for the pointer, it says how much each one has.
-                if st.cfg.bar.compact && !small(st, i) {
+                if st.cfg.bar.compact || st.cfg.bar.open.contains(&i) {
                     for id in services(st) {
                         let used = st.accounts.iter().find(|p| p.id == id).and_then(|p| p.main(cfg.number, utc(st))).map(|w| w.used / 100.0);
                         f.gap(3.0);

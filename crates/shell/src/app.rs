@@ -331,6 +331,11 @@ impl App {
         a.stay_awake();
         a.listen();
         a.arrived();
+        // Pictures kept from before there was reading.
+        if !run.hands_off {
+            let unread = a.st.stash.unread();
+            a.read_pictures(unread);
+        }
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
         }
@@ -873,6 +878,7 @@ impl App {
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
+            Msg::Ocr(id, text) => self.was_read(id, text),
             Msg::Api(q) => {
                 let a = self.api(&q.method, &q.params);
                 let _ = q.answer.send(a);
@@ -1216,7 +1222,10 @@ impl App {
         // The list of Windows does the job when ours has nothing to show.
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
-        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || clips) {
+        let hot: Vec<_> = self.st.cfg.hotkeys.iter().map(|h| (h.keys.mods, h.keys.vk)).collect();
+        let own = !hot.is_empty();
+        keys::set_hot(if on { hot } else { vec![] });
+        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || clips || own) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -1448,7 +1457,12 @@ impl App {
     }
     /// The bar's edge that the pointer touches.
     pub fn at_edge(&self, s: &Overlay) -> Option<Edge> {
-        self.edges().find(|e| self.depth(s, *e).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0)))
+        let x = s.point(self.last.0 - s.m.x, 0).0;
+        let along = |e: Edge| {
+            let (from, to) = s.calling(&self.st, e);
+            (from..=to).contains(&x)
+        };
+        self.edges().find(|e| along(*e) && self.depth(s, *e).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0)))
     }
     /// The edge whose bar the pointer is still by: `of` that one only, or of either.
     fn near(&self, s: &Overlay, of: Option<Edge>) -> Option<Edge> {
@@ -1499,6 +1513,7 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        self.stop_recording();
         self.close_menu();
         self.cancel(Tick::Unhover);
         // A screen that has just lost its bar cannot show anything.
@@ -1623,7 +1638,15 @@ impl App {
         }
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
+    /// No keys are waited for any more; they belong to everything else again.
+    fn stop_recording(&mut self) {
+        if self.st.recording.take().is_some() {
+            keys::RECORD.store(false, Relaxed);
+            self.dirty |= topic::VIEW;
+        }
+    }
     pub fn close(&mut self, back: bool) {
+        self.stop_recording();
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
@@ -1928,7 +1951,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide, c.hotkeys.clone())
         };
         if g(&was) != g(&now) {
             self.take_over();

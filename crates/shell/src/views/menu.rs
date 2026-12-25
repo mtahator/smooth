@@ -3,7 +3,7 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
-use smooth_core::config::Island;
+use smooth_core::config::{Island, View};
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
@@ -105,6 +105,8 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
         Menu::Module(m) => {
             let m = *m;
             let mut v = vec![Some(Item { glyph: QUESTION, label: super::settings::island_name(m).into(), act: Act::None, bad: false }), None];
+            v.extend(views(st, m));
+            v.push(None);
             if st.cfg.bar.group_of(m).len() > 1 {
                 v.push(i(g::WINDOW, tr("Separate"), Act::Set(std::rc::Rc::new(move |c| {
                     c.bar.tear(m);
@@ -112,7 +114,8 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             }
             v.push(bad(g::CLOSE, tr("Remove from the bar"), Act::Set(std::rc::Rc::new(move |c| c.bar.order.retain(|x| *x != m)))));
             v.push(None);
-            v.push(i(g::CHECK, tr("Done arranging"), Act::Arrange(false)));
+            v.push(i(g::MORE, tr(if st.arrange { "Done arranging" } else { "Arrange the bar" }), Act::Arrange(!st.arrange)));
+            v.push(i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Bar))));
             v
         }
         Menu::Add => {
@@ -132,6 +135,8 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 v.push(i(g::TIMER, label, Act::Awake(Some(m))));
             }
             v.extend([None, i(mark(screen, g::SCREEN), tr("Keep the screen on"), Act::Set(std::rc::Rc::new(move |c| c.general.awake_screen = !screen)))]);
+            v.push(None);
+            v.extend(views(st, Island::Awake));
             v
         }
         Menu::Power => vec![
@@ -175,6 +180,7 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
                 }
                 StashKind::Text(_) if x.link().is_some() => v.extend(x.link().map(|l| i(g::GLOBE, tr("Open link"), Act::Url(l.into())))),
                 StashKind::Image(p) => {
+                    v.extend(x.written().map(|t| i(g::TEXT, tr("Copy the text in it"), Act::Copy(t.into()))));
                     v.extend([i(g::WINDOW, tr("Open"), Act::Url(p.clone())), i(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))])
                 }
                 _ => {}
@@ -186,6 +192,15 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             v
         }
     }
+}
+
+/// How an island can stand, with a mark at how it does.
+fn views(st: &State, island: Island) -> [Option<Item>; 3] {
+    let now = st.cfg.bar.view(island);
+    [(View::Open, g::WINDOW, "Always open"), (View::Small, g::HIDE, "Always small"), (View::Auto, g::MORE, "Open when pointed at")].map(|(view, glyph, label)| {
+        let act = Act::Set(std::rc::Rc::new(move |c| c.bar.set_view(island, view)));
+        Some(Item { glyph: if now == view { g::CHECK } else { glyph }, label: tr(label).into(), act, bad: false })
+    })
 }
 
 pub fn size(st: &State, sh: &Shared, m: &Menu) -> (f32, f32) {

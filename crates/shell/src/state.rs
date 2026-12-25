@@ -251,6 +251,12 @@ pub enum Act {
     WorkAgain(u64),
     WorkDelete(u64),
     WorkExport,
+    /// Start the offered name at this place.
+    WorkPick(usize),
+    /// Wait for the keys of a new shortcut.
+    RecordKey(smooth_core::config::Run),
+    /// Take a shortcut away.
+    DropKey(smooth_core::config::Run),
     /// Tick the box on a line of the notes on show.
     NoteCheck(usize),
     /// Tick a box written in the notes of a project, or of one of its steps.
@@ -426,6 +432,10 @@ pub struct State {
     /// What is being worked on, and the second it was last counted at.
     pub work: smooth_core::track::Track,
     pub work_now: i64,
+    /// The offered name the arrows have gone to.
+    pub work_pick: Option<usize>,
+    /// The action waiting for its new shortcut.
+    pub recording: Option<smooth_core::config::Run>,
     /// The island the pointer has opened.
     pub peek: Option<smooth_core::config::Island>,
     pub user: String,
@@ -608,6 +618,8 @@ impl State {
             note_seen: Default::default(),
             work: Default::default(),
             work_now: 0,
+            work_pick: None,
+            recording: None,
             peek: None,
             plan_sure: false,
             in_use: Default::default(),

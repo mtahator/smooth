@@ -25,6 +25,8 @@ pub enum Msg {
     /// Another program asks.
     Api(crate::api::Asked),
     Key(os::keys::Key),
+    /// The words read in a picture of the stash.
+    Ocr(u64, String),
     Track(Option<os::media::Track>),
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),

@@ -242,7 +242,10 @@ fn closer(ui: &mut Ui, i: &StashItem, a: Rect) {
     let mut row = a.cut_bottom(36.0);
     let mut more = vec![(g::COPY, tr("Only copy"), Act::StashCopy(i.id))];
     match &i.kind {
-        StashKind::Image(p) => more.extend([(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), (g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))]),
+        StashKind::Image(p) => {
+            more.extend(i.written().map(|t| (g::TEXT, tr("Copy the text in it"), Act::Copy(t.into()))));
+            more.extend([(g::EDIT, tr("Draw on it"), Act::Edit(p.clone())), (g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()))]);
+        }
         StashKind::Files(f) => more.extend(f.first().map(|f| (g::FOLDER, tr("Show in folder"), Act::Reveal(f.clone())))),
         StashKind::Text(_) => more.extend(i.link().map(|l| (g::GLOBE, tr("Open link"), Act::Url(l.into())))),
         StashKind::Code { .. } => {}
@@ -373,6 +376,10 @@ pub fn shot(ui: &mut Ui) {
         (g::EDIT, tr("Draw on it"), Act::Edit(p.into())),
     ] {
         ui.icon_button(foot.cut_right(36.0).center(34.0, 34.0), glyph, label, act);
+    }
+    if let Some(t) = i.written() {
+        let label = tr("Copy the text in it");
+        ui.icon_button(foot.cut_right(36.0).center(34.0, 34.0), g::TEXT, label, Act::Copy(t.into())).tip = Some(label.into());
     }
     foot.cut_left(8.0);
     foot.cut_right(4.0);

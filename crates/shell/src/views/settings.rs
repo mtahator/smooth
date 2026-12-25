@@ -149,6 +149,35 @@ impl List<'_, '_, '_> {
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
         }
     }
+    /// An action and the keys that call it: click to record them.
+    fn hotkey(&mut self, run: Run, keys: Option<Chord>, waiting: bool) {
+        let name = match run {
+            Run::Start => tr("Start and search"),
+            Run::Clips => tr("What you copied"),
+            Run::Quick => tr("Quick settings"),
+            Run::Home => tr("Home panel"),
+            Run::Clock => tr("Calendar"),
+            Run::Weather => tr("Weather"),
+            Run::Plan => tr("Projects"),
+            Run::Work => tr("Work: track what you do"),
+            Run::WorkPause => tr("Work: pause or go on"),
+            Run::WorkFinish => tr("Work: finish"),
+            Run::Awake => tr("Keep awake"),
+            Run::Screenshot => tr("Screenshot"),
+            Run::Settings => tr("Settings"),
+        };
+        let Some(q) = self.row(name, "", 250.0) else { return };
+        let label = match keys {
+            _ if waiting => tr("Press the keys…").to_string(),
+            Some(k) => k.name(),
+            None => tr("Set…").to_string(),
+        };
+        let kind = if waiting { Kind::Primary } else if keys.is_some() { Kind::Normal } else { Kind::Quiet };
+        self.ui.button(rect(q.right() - 214.0, q.cy() - 16.0, 180.0, 32.0), None, &label, kind, Act::RecordKey(run)).detail = name.into();
+        if keys.is_some() {
+            self.ui.icon_button(rect(q.right() - 30.0, q.cy() - 15.0, 30.0, 30.0), g::CLOSE, &format!("{}: {name}", tr("Delete")), Act::DropKey(run));
+        }
+    }
     /// A thing in a list that can be put in another order.
     fn order(&mut self, name: &str, colour: smooth_core::color::Color, up: Option<Change>, down: Option<Change>) {
         let Some(q) = self.row(name, "", 70.0) else { return };
@@ -354,6 +383,11 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Windows shows its own banners too"), tr("You can switch them off there"), tr("Open settings"), Act::Url("ms-settings:notifications".into()));
         }
         Page::Keys => {
+            l.section(tr("Your own shortcuts"));
+            for run in Run::ALL {
+                l.hotkey(*run, cfg.hotkey(*run), st.recording == Some(*run));
+            }
+            l.note(tr("Click one and press the keys, with Ctrl, Alt or Win. Esc keeps it, Del clears it."));
             l.section(tr("Taken over from Windows"));
             l.toggle(tr("Windows key"), tr("Start, Win+1–9, Win+A, Win+B, Win+S"), cfg.general.win_key, |c| c.general.win_key ^= true);
             l.toggle("Alt+Tab", tr("Live window switcher; type to filter, Del closes"), cfg.general.alt_tab, |c| c.general.alt_tab ^= true);
@@ -374,6 +408,11 @@ fn rows(l: &mut List, p: Page) {
                 ("Win + V", tr("What you copied")),
                 ("Alt + Tab", tr("Switch windows")),
                 ("Ctrl + ↵", tr("Open a result as administrator")),
+                ("Tab", tr("Work: start on the offered name")),
+                ("Ctrl + Space", tr("Work: pause or go on")),
+                ("Ctrl + ↵", tr("Work: finish")),
+                ("Ctrl + B", tr("Work: 10 minute break")),
+                ("Ctrl + T", tr("Work: stop in 25 minutes")),
                 ("Esc", tr("Close")),
             ] {
                 if let Some(q) = l.row(t, "", 190.0) {

@@ -9,7 +9,7 @@ use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Shadow, Thumbs};
-use smooth_core::config::{Edge, Island};
+use smooth_core::config::{Edge, Island, Zone};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
 use smooth_platform::taskbar::Strip;
@@ -254,6 +254,16 @@ impl Overlay {
         let look = &st.cfg.look;
         let strength = look.shadow * if st.pal.dark { 1.0 } else { 0.55 };
         Shadow { strength, size: look.shadow_size, drop: look.shadow_drop }
+    }
+    /// Where along an edge the pointer calls its bar, from and to. Windows have their close keys and
+    /// tabs in the corners of the top, so up there only the middle does, as wide as what stands in it.
+    pub fn calling(&self, st: &State, edge: Edge) -> (f32, f32) {
+        if edge == Edge::Bottom {
+            return (0.0, self.ctx.w);
+        }
+        let middle = self.bar.iter().filter(|b| st.cfg.bar.side(b.0) == edge && st.cfg.bar.zone(b.0) == Zone::Middle);
+        let half = self.ctx.w / 2.0;
+        middle.fold((half - 180.0, half + 180.0), |span, b| (span.0.min(b.1.rect.x - 24.0), span.1.max(b.1.rect.right() + 24.0)))
     }
     /// Pixels of the window as units of the interface.
     pub fn point(&self, x: i32, y: i32) -> (f32, f32) {
@@ -571,7 +581,8 @@ impl Overlay {
             let strip = (2.0 * k).round().max(2.0) as i32;
             for (on, y) in [(Edge::Bottom, self.m.h - strip), (Edge::Top, 0)] {
                 if st.cfg.bar.second || st.cfg.bar.edge == on {
-                    v.push((0, y, self.m.w, y + strip, 0));
+                    let (from, to) = self.calling(st, on);
+                    v.push(((from * k) as i32, y, (to * k) as i32, y + strip, 0));
                 }
             }
         }

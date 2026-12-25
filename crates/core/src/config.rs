@@ -17,6 +17,42 @@ macro_rules! choice {
 
 choice!(Edge { Bottom, Top });
 choice!(
+    /// What a shortcut of one's own calls up.
+    Run { Start, Clips, Quick, Home, Clock, Weather, Plan, Work, WorkPause, WorkFinish, Awake, Screenshot, Settings }
+);
+
+/// Keys held together: the modifiers as bits (Ctrl 1, Alt 2, Shift 4, Win 8) and the key itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Chord {
+    pub mods: u8,
+    pub vk: u16,
+}
+impl Chord {
+    /// Enough to be a shortcut: a key with Ctrl, Alt or Win, or a function key.
+    pub fn usable(self) -> bool {
+        self.mods & (1 | 2 | 8) != 0 || (0x70..=0x87).contains(&self.vk)
+    }
+    pub fn name(self) -> String {
+        let mut out: Vec<String> = [(8, "Win"), (1, "Ctrl"), (2, "Alt"), (4, "Shift")].iter().filter(|m| self.mods & m.0 != 0).map(|m| m.1.to_string()).collect();
+        let vk = self.vk;
+        let named = [(0x08, "Backspace"), (0x09, "Tab"), (0x0D, "Enter"), (0x20, "Space"), (0x21, "PgUp"), (0x22, "PgDn"), (0x23, "End"), (0x24, "Home"), (0x25, "←"), (0x26, "↑"), (0x27, "→"), (0x28, "↓"), (0x2D, "Ins"), (0x2E, "Del"), (0xBA, ";"), (0xBB, "="), (0xBC, ","), (0xBD, "-"), (0xBE, "."), (0xBF, "/"), (0xC0, "`"), (0xDB, "["), (0xDC, "\\"), (0xDD, "]"), (0xDE, "'")];
+        out.push(match vk {
+            0x30..=0x39 | 0x41..=0x5A => (vk as u8 as char).to_string(),
+            0x60..=0x69 => format!("Num {}", vk - 0x60),
+            0x70..=0x87 => format!("F{}", vk - 0x6F),
+            _ => named.iter().find(|n| n.0 == vk).map_or_else(|| format!("#{vk}"), |n| n.1.to_string()),
+        });
+        out.join(" + ")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hotkey {
+    pub run: Run,
+    pub keys: Chord,
+}
+choice!(
     /// How much of the calendar the clock shows.
     CalView { Day, Three, Month }
 );
@@ -145,6 +181,19 @@ pub struct Config {
     pub games: Games,
     pub feeds: Feeds,
     pub ai: Ai,
+    pub hotkeys: Vec<Hotkey>,
+}
+impl Config {
+    pub fn hotkey(&self, run: Run) -> Option<Chord> {
+        self.hotkeys.iter().find(|h| h.run == run).map(|h| h.keys)
+    }
+    /// One action has one shortcut and one shortcut does one thing; `None` takes it away.
+    pub fn set_hotkey(&mut self, run: Run, keys: Option<Chord>) {
+        self.hotkeys.retain(|h| h.run != run && Some(h.keys) != keys);
+        if let Some(keys) = keys {
+            self.hotkeys.push(Hotkey { run, keys });
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -240,6 +289,20 @@ pub struct Bar {
     /// The status island has been taken apart into islands of its own, joined together.
     #[serde(default)]
     pub modular: bool,
+    /// Islands the user has told how to stand: at full size, as a small circle, or opening under the
+    /// pointer. The others follow `compact`.
+    pub open: Vec<Island>,
+    pub shut: Vec<Island>,
+    pub auto: Vec<Island>,
+}
+
+/// How an island stands on the bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Open,
+    Small,
+    /// Small until it is pointed at.
+    Auto,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,6 +313,27 @@ pub enum Zone {
 }
 
 impl Bar {
+    pub fn view(&self, i: Island) -> View {
+        match i {
+            Island::Pill | Island::Apps => View::Open,
+            _ if self.open.contains(&i) => View::Open,
+            _ if self.shut.contains(&i) => View::Small,
+            _ if self.auto.contains(&i) => View::Auto,
+            // The keys of the system are small as it is.
+            _ if i.part() || !self.compact => View::Open,
+            _ => View::Auto,
+        }
+    }
+    pub fn set_view(&mut self, i: Island, v: View) {
+        for list in [&mut self.open, &mut self.shut, &mut self.auto] {
+            list.retain(|x| *x != i);
+        }
+        match v {
+            View::Open => self.open.push(i),
+            View::Small => self.shut.push(i),
+            View::Auto => self.auto.push(i),
+        }
+    }
     /// A bar from before every part was an island of its own: the same parts, still joined.
     fn take_apart(&mut self) {
         use Island::*;
@@ -529,6 +613,9 @@ impl Default for Bar {
             start_pins: None,
             todo_added: true,
             modular: true,
+            open: vec![],
+            shut: vec![],
+            auto: vec![],
         }
     }
 }
@@ -608,6 +695,7 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
             ai: section(&t, "ai"),
+            hotkeys: t.get("hotkeys").and_then(|v| v.clone().try_into().ok()).unwrap_or_default(),
         };
         c.repair();
         c

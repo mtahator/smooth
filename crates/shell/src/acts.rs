@@ -1,6 +1,6 @@
 //! Doing what was asked for.
 use crate::app::{App, Tick};
-use crate::jobs;
+use crate::jobs::{self, Msg};
 use crate::overlay::{grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
@@ -11,7 +11,7 @@ use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
-use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, keys, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
 
 /// Where an action was started.
@@ -233,6 +233,11 @@ impl App {
                 self.set_field(None);
                 (self.st.plan_at, self.st.plan_pick, self.st.plan_sure) = (p, None, false);
                 self.load_note();
+                // On the work page one can type at once.
+                if p == Some(WORK) {
+                    self.st.work_pick = None;
+                    self.set_field(Some(Field::Work));
+                }
                 self.dirty |= topic::VIEW;
             }
             Act::PlanPick(t) => {
@@ -309,6 +314,16 @@ impl App {
                 self.st.work.until = Some((now + m as i64 * 60, then));
                 self.timer((m * 60) as _, false);
                 self.work_changed();
+            }
+            Act::WorkPick(n) => {
+                if let Some(i) = crate::views::work::ideas(&self.st).into_iter().nth(n) {
+                    if self.st.work.begin(i.name, i.tag, smooth_platform::util::local_now()).is_some() {
+                        self.st.drafts.insert(Field::Work, TextBox::default());
+                        self.st.work_pick = None;
+                        self.dirty |= topic::EDIT;
+                        self.work_changed();
+                    }
+                }
             }
             Act::WorkAgain(id) => {
                 if self.st.work.again(id, smooth_platform::util::local_now()) {
@@ -535,6 +550,19 @@ impl App {
                 self.set(|c| c.weather.town = Some(t));
             }
             Act::Set(f) => self.set(|c| f(c)),
+            Act::RecordKey(run) => {
+                let again = self.st.recording != Some(run);
+                self.st.recording = again.then_some(run);
+                keys::RECORD.store(again, std::sync::atomic::Ordering::Relaxed);
+                if again {
+                    keys::start(self.link.post(Msg::Key));
+                }
+                self.dirty |= topic::VIEW;
+            }
+            Act::DropKey(run) => {
+                self.set(|c| c.set_hotkey(run, None));
+                self.dirty |= topic::VIEW;
+            }
             Act::Autostart(on) => {
                 if let Err(e) = crate::install::set_autostart(on) {
                     self.say(tr("That did not work"), &e.message());
@@ -763,7 +791,11 @@ impl App {
                 self.keep_note();
             }
             Field::Work => {
-                if self.st.work.start(&text, smooth_platform::util::local_now()).is_some() {
+                // Enter on a name the arrows went to takes that one.
+                if let Some(n) = self.st.work_pick {
+                    return self.act(Act::WorkPick(n), self.keyboard());
+                }
+                if self.st.work.start_linked(&text, &self.st.plan, smooth_platform::util::local_now()).is_some() {
                     clear(self);
                     self.work_changed();
                 }

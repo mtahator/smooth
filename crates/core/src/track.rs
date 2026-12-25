@@ -1,6 +1,7 @@
 //! What the user is doing and for how long: one thing at a time, started, paused and stopped, and
 //! what that adds up to by day and by tag. Times are local, in seconds.
 use crate::date::{clock, minutes, Date, DAY};
+use crate::plan::Plan;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -42,6 +43,22 @@ pub enum Then {
     Stop,
 }
 
+/// Where an offered name comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum From {
+    Before,
+    Step,
+    Project,
+}
+/// A name offered while one is typed: what to call it, what it belongs to, and the time it has had.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Idea {
+    pub name: String,
+    pub tag: String,
+    pub seconds: i64,
+    pub from: From,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Track {
@@ -65,6 +82,10 @@ impl Track {
         let (tags, words): (Vec<&str>, Vec<&str>) = text.split_whitespace().partition(|w| w.len() > 1 && w.starts_with('#'));
         let tag = tags.first().map(|t| t[1..].to_string()).unwrap_or_default();
         let name = if words.is_empty() { tag.clone() } else { words.join(" ") };
+        self.begin(name, tag, now)
+    }
+    /// Start something with a name and what it belongs to, which may be several words.
+    pub fn begin(&mut self, name: String, tag: String, now: i64) -> Option<u64> {
         if name.is_empty() {
             return None;
         }
@@ -72,6 +93,61 @@ impl Track {
         let id = self.works.iter().map(|w| w.id).max().unwrap_or(0) + 1;
         self.works.push(Work { id, name, tag, spans: vec![(now, None)], ..Default::default() });
         Some(id)
+    }
+    /// Start what was typed, finding by itself what it belongs to. A `#tag` still says so outright.
+    pub fn start_linked(&mut self, text: &str, plan: &Plan, now: i64) -> Option<u64> {
+        if text.split_whitespace().any(|w| w.len() > 1 && w.starts_with('#')) {
+            return self.start(text, now);
+        }
+        let name = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let tag = self.belongs(&name, plan);
+        self.begin(name, tag, now)
+    }
+    /// The project or tag a name goes with: that of the same work before, of the step of that name,
+    /// or the project it mentions. Empty when nothing says so.
+    pub fn belongs(&self, name: &str, plan: &Plan) -> String {
+        let low = name.to_lowercase();
+        let same = |x: &str| x.to_lowercase() == low;
+        if let Some(w) = self.works.iter().rev().find(|w| same(&w.name) && !w.tag.is_empty()) {
+            return w.tag.clone();
+        }
+        if let Some(p) = plan.projects.iter().find(|p| p.tasks.iter().any(|t| same(&t.title))) {
+            return p.name.clone();
+        }
+        let words = format!(" {low} ");
+        let mentioned = plan.projects.iter().filter(|p| !p.name.is_empty() && words.contains(&format!(" {} ", p.name.to_lowercase())));
+        mentioned.max_by_key(|p| p.name.len()).map(|p| p.name.clone()).unwrap_or_default()
+    }
+    /// The time everything with this tag has had.
+    pub fn spent(&self, tag: &str, now: i64) -> i64 {
+        self.works.iter().filter(|w| w.tag == tag).map(|w| w.seconds(now)).sum()
+    }
+    /// Names that fit what has been typed: earlier work, open steps and projects, those that begin
+    /// with it first.
+    pub fn ideas(&self, plan: &Plan, typed: &str, now: i64, most: usize) -> Vec<Idea> {
+        let typed = typed.trim().to_lowercase();
+        let words: Vec<&str> = typed.split_whitespace().map(|w| w.trim_start_matches('#')).collect();
+        let before = self.works.iter().rev().filter(|w| !w.done || !w.running()).map(|w| {
+            let seconds = self.works.iter().filter(|x| x.name == w.name && x.tag == w.tag).map(|x| x.seconds(now)).sum();
+            Idea { name: w.name.clone(), tag: w.tag.clone(), seconds, from: From::Before }
+        });
+        let steps = plan.projects.iter().flat_map(|p| p.tasks.iter().filter(|t| t.done_on.is_none()).map(move |t| (t.doing, Idea { name: t.title.clone(), tag: p.name.clone(), seconds: 0, from: From::Step })));
+        let mut steps: Vec<_> = steps.collect();
+        steps.sort_by_key(|s| !s.0);
+        let projects = plan.projects.iter().map(|p| Idea { name: p.name.clone(), tag: p.name.clone(), seconds: self.spent(&p.name, now), from: From::Project });
+        let active = self.active().map(|w| (w.name.clone(), w.tag.clone()));
+        let mut all: Vec<Idea> = vec![];
+        for i in before.chain(steps.into_iter().map(|s| s.1)).chain(projects) {
+            let whole = format!("{} {}", i.name, i.tag).to_lowercase();
+            if words.iter().all(|w| whole.contains(w)) && !all.iter().any(|x| x.name == i.name && x.tag == i.tag) && active.as_ref() != Some(&(i.name.clone(), i.tag.clone())) {
+                all.push(i);
+            }
+        }
+        if !typed.is_empty() {
+            all.sort_by_key(|i| !i.name.to_lowercase().starts_with(&typed));
+        }
+        all.truncate(most);
+        all
     }
     pub fn pause(&mut self, now: i64) -> bool {
         self.until = None;
@@ -234,6 +310,21 @@ mod tests {
         assert_eq!(t.total(day, 1, t0 + 9000), 1500);
         assert!(t.again(a, t0 + 9000) && t.active().unwrap().id == a);
         assert!(t.csv(t0 + 9060).contains("\"Write the report\",\"office\",2026-05-14,1405-02-24,9:00,9:10,10"));
+    }
+    #[test]
+    fn names_find_their_project() {
+        let t0 = Date::new(2026, 5, 14).at(9 * 60);
+        let mut plan = Plan::default();
+        let site = plan.add_project("New site", None);
+        plan.project_mut(site).unwrap().tasks.push(crate::plan::Task { id: 9, title: "Sign-in page".into(), ..Default::default() });
+        let mut t = Track::default();
+        let a = t.start_linked("sign-in page", &plan, t0).unwrap();
+        assert_eq!(t.work(a).unwrap().tag, "New site");
+        let b = t.start_linked("Fix the new site header", &plan, t0 + 60).unwrap();
+        assert_eq!(t.work(b).unwrap().tag, "New site");
+        assert_eq!(t.belongs("Lunch", &plan), "");
+        let ideas = t.ideas(&plan, "sig", t0 + 120, 5);
+        assert_eq!(ideas[0].name.to_lowercase(), "sign-in page");
     }
     #[test]
     fn the_other_calendar() {

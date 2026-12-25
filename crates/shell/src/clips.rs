@@ -2,7 +2,7 @@
 //! a screenshot in the pill.
 use crate::app::{file, App, Tick};
 use crate::icons::BIG;
-use crate::jobs::Copied;
+use crate::jobs::{Copied, Msg};
 use crate::overlay::Slot;
 use crate::state::*;
 use crate::surface::Place;
@@ -94,8 +94,39 @@ impl App {
         self.keep_as(k, None);
     }
     fn keep_as(&mut self, k: StashKind, p: Option<Picture>) {
+        let picture = matches!(k, StashKind::Image(_));
         let gone = self.st.stash.push(k, util::now(), p);
+        // The one just put on top is read, so it can be searched and its words copied.
+        if let Some(i) = self.st.stash.items.first().filter(|i| picture && i.text.is_none()) {
+            if let StashKind::Image(path) = &i.kind {
+                self.read_pictures(vec![(i.id, path.clone())]);
+            }
+        }
         self.forget_pictures(gone);
+    }
+    /// Read the words in pictures, one after the other, away from everything else.
+    pub fn read_pictures(&mut self, pictures: Vec<(u64, String)>) {
+        if pictures.is_empty() {
+            return;
+        }
+        let post = self.link.post(|(id, text)| Msg::Ocr(id, text));
+        util::thread("ocr", move || {
+            for (id, path) in pictures {
+                if let Some(text) = smooth_platform::ocr::read(&path) {
+                    post((id, text));
+                }
+            }
+        });
+    }
+    pub fn was_read(&mut self, id: u64, text: String) {
+        if self.st.stash.set_text(id, text) {
+            self.unsaved.stash = true;
+            self.after(Tick::Save, 500);
+            self.dirty |= topic::LISTS | topic::PILL | topic::NOTES;
+            if self.panel() == Some(&What::Clips) {
+                self.list_clips();
+            }
+        }
     }
     /// The list has changed, and these pictures are no longer in it.
     pub fn forget_pictures(&mut self, gone: Vec<String>) {

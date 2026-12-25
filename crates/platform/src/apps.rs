@@ -266,6 +266,10 @@ pub fn preview(path: &str, px: i32) -> Option<Pixels> {
 }
 /// Open a picture where it can be drawn on: in the Snipping Tool, or in whatever edits pictures here.
 pub fn draw_on(path: &str) -> bool {
+    // Paint takes the picture as it is, with the pens in sight; the Snipping Tool often shows nothing.
+    if crate::util::run("mspaint.exe", &format!("\"{path}\""), false) {
+        return true;
+    }
     unsafe {
         let snip = || -> Result<u32> {
             let m: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_ALL)?;

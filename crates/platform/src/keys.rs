@@ -3,6 +3,7 @@
 use crate::Post;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::Mutex;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::*;
@@ -29,6 +30,10 @@ pub enum Key {
     VolumeUp,
     VolumeDown,
     Mute,
+    /// A shortcut of the user's own: the modifiers and the key.
+    Hot(u8, u16),
+    /// The keys pressed while a new shortcut was being asked for.
+    Recorded(u8, u16),
 }
 
 pub static WIN: AtomicBool = AtomicBool::new(false);
@@ -38,6 +43,13 @@ pub static CLIPS: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
+/// The user's own shortcuts, as modifiers and key.
+static HOT: Mutex<Vec<(u8, u16)>> = Mutex::new(Vec::new());
+/// Set while the settings wait for a new shortcut; the next key goes to them.
+pub static RECORD: AtomicBool = AtomicBool::new(false);
+pub fn set_hot(v: Vec<(u8, u16)>) {
+    *HOT.lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
 /// When keys for a screenshot were pressed last, in milliseconds since the start of Windows; 0 for never.
 static SNIP: AtomicU64 = AtomicU64::new(0);
 
@@ -80,6 +92,8 @@ struct On {
     volume: bool,
     clips: bool,
     switching: bool,
+    record: bool,
+    hot: Vec<(u8, u16)>,
 }
 
 /// The modifiers as Windows sees them.
@@ -169,6 +183,18 @@ impl Machine {
             }
             _ => {}
         }
+        // Shortcuts of one's own, and the recording of one, come before everything else.
+        let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize] || self.down[VK_CONTROL.0 as usize];
+        let mods = ctrl as u8 | (self.alt as u8) << 1 | (self.shift as u8) << 2 | (self.win as u8) << 3;
+        let hot = on.hot.contains(&(mods, vk));
+        if on.record || hot {
+            if self.win {
+                self.kept = true;
+            }
+            self.alt_kept |= self.alt;
+            let key = if on.record { Key::Recorded(mods, vk) } else { Key::Hot(mods, vk) };
+            return Verdict { swallow: true, mask: false, key: (down && !was).then_some(key) };
+        }
         if on.volume && !self.win {
             let k = match v {
                 VK_VOLUME_UP => Some(Key::VolumeUp),
@@ -246,7 +272,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-                let on = On { win: WIN.load(Relaxed), alt_tab: ALT_TAB.load(Relaxed), volume: VOLUME.load(Relaxed), clips: CLIPS.load(Relaxed), switching: SWITCHING.load(Relaxed) };
+                let on = On { win: WIN.load(Relaxed), alt_tab: ALT_TAB.load(Relaxed), volume: VOLUME.load(Relaxed), clips: CLIPS.load(Relaxed), switching: SWITCHING.load(Relaxed), record: RECORD.load(Relaxed), hot: HOT.lock().map_or_else(|_| vec![], |h| h.clone()) };
                 let v = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
                     let v = VIRTUAL_KEY(k.vkCode as u16);
@@ -266,6 +292,10 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         // Before the shell gets to it, so the next key already goes to the switcher.
                         if matches!(key, Key::Switch(_)) {
                             SWITCHING.store(true, Relaxed);
+                        }
+                        // One key only is taken for a new shortcut.
+                        if matches!(key, Key::Recorded(..)) {
+                            RECORD.store(false, Relaxed);
                         }
                         p(key);
                     }
@@ -324,7 +354,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false };
+    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false, record: false, hot: Vec::new() };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -407,8 +437,17 @@ mod tests {
         assert_eq!(m.step(0x41, true, &ALL), Verdict::default(), "just the letter a");
     }
     #[test]
+    fn a_shortcut_of_ones_own() {
+        const W: u16 = 0x57;
+        let on = On { hot: vec![(8, W)], ..ALL };
+        let v = run(&mut Machine::default(), &on, &[(LWIN, true), (W, true), (W, true), (W, false), (LWIN, false)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::Hot(8, W)) });
+        assert_eq!((v[2].key, v[3].swallow), (None, true));
+        assert_eq!(v[4], Verdict { swallow: false, mask: true, key: None }, "start must not open afterwards");
+    }
+    #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false };
+        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false, record: false, hot: vec![] };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }

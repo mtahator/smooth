@@ -8,7 +8,7 @@ use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
-use smooth_core::config::Island;
+use smooth_core::config::{Chord, Island, Run};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
 use smooth_core::layout::{drop_index, move_item};
@@ -260,7 +260,7 @@ impl App {
     /// A small island opens under the pointer and closes a little after it has gone.
     fn peek(&mut self, slot: Option<Slot>) {
         match slot {
-            Some(Slot::Bar(i)) if matches!(self.grab, Grab::None) && !self.st.arrange && (self.st.cfg.bar.compact && self.st.cfg.bar.group_of(i).iter().any(|m| !m.fixed()) || i == Island::Pill && self.st.cfg.bar.side(i) == Edge::Top) => {
+            Some(Slot::Bar(i)) if matches!(self.grab, Grab::None) && !self.st.arrange && (self.st.cfg.bar.group_of(i).iter().any(|m| self.st.cfg.bar.view(*m) == smooth_core::config::View::Auto) || i == Island::Pill && self.st.cfg.bar.side(i) == Edge::Top) => {
                 self.cancel(Tick::Peek);
                 if self.st.peek != Some(i) {
                     self.st.peek = Some(i);
@@ -952,6 +952,10 @@ impl App {
                 self.dirty |= topic::SEARCH;
             }
             Field::Town => self.later(Tick::Towns, 350),
+            Field::Work => {
+                self.st.work_pick = None;
+                self.dirty |= topic::VIEW;
+            }
             Field::Notes => self.keep_note(),
             Field::Rename => self.keep_name(),
             Field::Filter => self.filter_switcher(),
@@ -961,6 +965,38 @@ impl App {
     }
 
     // The keyboard.
+
+    /// The keys of the work page: the offered names, and what is done to the work at hand.
+    fn work_key(&mut self, k: VIRTUAL_KEY, ctrl: bool, shift: bool) -> bool {
+        if !self.work_shown() || self.shown.menu.is_some() {
+            return false;
+        }
+        let running = self.st.work.active().map(|w| w.running());
+        let act = match k {
+            VK_SPACE if ctrl && running == Some(true) => Act::WorkPause,
+            VK_SPACE if ctrl && running == Some(false) => Act::WorkResume,
+            VK_RETURN if ctrl && running.is_some() => Act::WorkStop,
+            VK_B if ctrl && running == Some(true) => Act::WorkBreak(10),
+            VK_T if ctrl && running.is_some() => Act::WorkStopIn(25),
+            VK_TAB if !shift && !ctrl && self.st.field == Some(Field::Work) && !crate::views::work::ideas(&self.st).is_empty() => Act::WorkPick(self.st.work_pick.unwrap_or(0)),
+            VK_UP | VK_DOWN if self.st.field == Some(Field::Work) => {
+                let n = crate::views::work::ideas(&self.st).len();
+                if n == 0 {
+                    return false;
+                }
+                self.st.work_pick = Some(match self.st.work_pick {
+                    None if k == VK_UP => n - 1,
+                    None => 0,
+                    Some(i) => (i + if k == VK_UP { n - 1 } else { 1 }) % n,
+                });
+                self.dirty |= topic::VIEW;
+                return true;
+            }
+            _ => return false,
+        };
+        self.act(act, self.keyboard());
+        true
+    }
 
     fn key_down(&mut self, k: u16) {
         let k = VIRTUAL_KEY(k);
@@ -989,6 +1025,7 @@ impl App {
                 return;
             }
             _ if self.clips_key(k, ctrl) => return,
+            _ if self.work_key(k, ctrl, shift) => return,
             VK_TAB => return self.step(if shift { -1 } else { 1 }),
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
@@ -1211,6 +1248,12 @@ impl App {
                 }
             }
             Key::Search => toggle(self, What::Start),
+            Key::Hot(mods, vk) => {
+                if let Some(h) = self.st.cfg.hotkeys.iter().find(|h| h.keys == Chord { mods, vk }) {
+                    self.run_hot(h.run);
+                }
+            }
+            Key::Recorded(mods, vk) => self.recorded(Chord { mods, vk }),
             Key::Clips => toggle(self, What::Clips),
             Key::Quick => toggle(self, What::Quick(Quick::Main)),
             Key::Tray => {
@@ -1251,6 +1294,62 @@ impl App {
                 }
             }
         }
+    }
+    /// What a shortcut of one's own does. Panels close when it is pressed again.
+    fn run_hot(&mut self, run: Run) {
+        let toggle = |a: &mut App, w: What| {
+            if a.panel() == Some(&w) && !a.soft {
+                a.close(true)
+            } else {
+                a.open(w, Some(a.here()), None)
+            }
+        };
+        match run {
+            Run::Start => toggle(self, What::Start),
+            Run::Clips => toggle(self, What::Clips),
+            Run::Quick => toggle(self, What::Quick(Quick::Main)),
+            Run::Home => toggle(self, What::Home),
+            Run::Clock => toggle(self, What::Clock),
+            Run::Weather => toggle(self, What::Weather),
+            Run::Plan => toggle(self, What::Plan),
+            Run::Settings => toggle(self, What::Settings(Page::General)),
+            Run::Work => {
+                if self.work_shown() && !self.soft {
+                    return self.close(true);
+                }
+                if self.panel() != Some(&What::Plan) {
+                    self.open(What::Plan, Some(self.here()), None);
+                }
+                self.act(Act::PlanOpen(Some(WORK)), self.keyboard());
+            }
+            // Pause what runs, or go on with what is paused.
+            Run::WorkPause => match self.st.work.active().map(|w| w.running()) {
+                Some(true) => self.act(Act::WorkPause, self.keyboard()),
+                Some(false) => self.act(Act::WorkResume, self.keyboard()),
+                None => self.run_hot(Run::Work),
+            },
+            Run::WorkFinish => self.act(Act::WorkStop, self.keyboard()),
+            Run::Awake => {
+                let on = self.st.cfg.general.awake || self.st.awake_until.is_some();
+                self.keep_awake((!on).then_some(0));
+            }
+            Run::Screenshot => self.act(Act::Url("ms-screenclip:".into()), self.keyboard()),
+        }
+    }
+    fn recorded(&mut self, keys: Chord) {
+        let Some(run) = self.st.recording else { return };
+        match (keys.mods, VIRTUAL_KEY(keys.vk)) {
+            (0, VK_ESCAPE) => {}
+            (0, VK_BACK | VK_DELETE) => self.set(|c| c.set_hotkey(run, None)),
+            _ if keys.usable() => self.set(|c| c.set_hotkey(run, Some(keys))),
+            // A plain letter would be lost to everything else: ask again.
+            _ => {
+                keys::RECORD.store(true, Relaxed);
+                return;
+            }
+        }
+        self.st.recording = None;
+        self.dirty |= topic::VIEW;
     }
     fn choose(&mut self, by: isize) {
         let n = self.st.switch.len();

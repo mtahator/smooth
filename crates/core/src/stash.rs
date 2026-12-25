@@ -55,6 +55,9 @@ pub struct StashItem {
     pub kind: StashKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<Picture>,
+    /// What is written in the picture; empty when nothing is, `None` while nobody has looked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 /// A part of the list.
@@ -113,6 +116,10 @@ impl StashItem {
             Sort::Files => matches!(self.kind, StashKind::Files(_)),
         }
     }
+    /// The words read in the picture, if there are any.
+    pub fn written(&self) -> Option<&str> {
+        self.text.as_deref().filter(|t| !t.is_empty())
+    }
     /// What a search looks through.
     fn words(&self) -> String {
         const FAR: usize = 20_000;
@@ -120,7 +127,7 @@ impl StashItem {
             StashKind::Text(t) => t.chars().take(FAR).collect(),
             StashKind::Files(f) => f.iter().flat_map(|f| [f.as_str(), "\n"]).collect(),
             StashKind::Code { code, from } => format!("{code}\n{from}\ncode\n{}", tr("Code")),
-            StashKind::Image(_) => String::new(),
+            StashKind::Image(_) => self.text.as_deref().unwrap_or("").chars().take(FAR).collect(),
         };
         if self.face().is_some() {
             t += &format!("\npicture\n{}", tr("Picture"));
@@ -198,7 +205,7 @@ impl Stash {
             Some(i) => self.items.remove(i),
             None => {
                 self.next += 1;
-                StashItem { id: self.next, at, pinned: false, kind, picture: None }
+                StashItem { id: self.next, at, pinned: false, kind, picture: None, text: None }
             }
         };
         new.at = at;
@@ -224,6 +231,23 @@ impl Stash {
     }
     pub fn get(&self, id: u64) -> Option<&StashItem> {
         self.items.iter().find(|i| i.id == id)
+    }
+    /// Keep what was read in a picture. False when it is gone or nothing changed.
+    pub fn set_text(&mut self, id: u64, text: String) -> bool {
+        match self.items.iter_mut().find(|i| i.id == id) {
+            Some(i) if i.text.as_ref() != Some(&text) => {
+                i.text = Some(text);
+                true
+            }
+            _ => false,
+        }
+    }
+    /// Pictures nobody has read yet.
+    pub fn unread(&self) -> Vec<(u64, String)> {
+        self.items.iter().filter(|i| i.text.is_none()).filter_map(|i| match &i.kind {
+            StashKind::Image(p) => Some((i.id, p.clone())),
+            _ => None,
+        }).collect()
     }
     pub fn remove(&mut self, id: u64) -> Vec<String> {
         let (gone, keep) = std::mem::take(&mut self.items).into_iter().partition(|i| i.id == id);
@@ -352,8 +376,18 @@ mod tests {
         assert!(s.find("plan nothing", Sort::All).is_empty());
     }
     #[test]
+    fn finds_by_what_a_picture_says() {
+        let mut s = Stash::default();
+        s.push(image(1), 1, Some(SHOT));
+        assert_eq!(s.unread(), [(1, "1.png".to_string())]);
+        assert!(s.set_text(1, "Invoice 4711\nTotal due".into()));
+        assert!(s.unread().is_empty());
+        assert_eq!(s.find("invoice 4711", Sort::All), [1]);
+        assert_eq!(s.items[0].written(), Some("Invoice 4711\nTotal due"));
+    }
+    #[test]
     fn knows_what_it_is() {
-        let of = |k| StashItem { id: 1, at: 0, pinned: false, kind: k, picture: None };
+        let of = |k| StashItem { id: 1, at: 0, pinned: false, kind: k, picture: None, text: None };
         assert_eq!(of(text(" https://a.example/x \n")).link(), Some("https://a.example/x"));
         assert_eq!(of(text("see https://a.example/x")).link(), None);
         assert!(of(text("#7aa2f7")).color().is_some() && of(text("#7aa2f")).color().is_none() && of(text("#general")).color().is_none());

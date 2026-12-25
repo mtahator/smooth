@@ -179,7 +179,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
         "clock" => What::Clock,
-        "plan" | "plan-flow" | "plan-full" | "plan-board" | "plan-notes" | "plan-gantt" | "plan-gantt-full" | "plan-work" | "plan-work-full" | "plan-board-full" => {
+        "plan" | "plan-flow" | "plan-full" | "plan-board" | "plan-notes" | "plan-gantt" | "plan-gantt-full" | "plan-work" | "plan-work-full" | "plan-work-idle" | "plan-board-full" => {
             let today = st.day;
             let id = st.plan.add_project("Launch the new website", Some(today.add(12)));
             let step = |p: &mut smooth_core::plan::Plan, t: &str, after: Option<u64>| p.add_task(id, t, None, after).unwrap_or(0);
@@ -224,6 +224,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 }
                 st.work.start("نوشتن متن سایت #site", day.at(15 * 60 + 30));
                 st.now = st.now.max(day.at(16 * 60 + 29));
+                // Nothing running, and a few letters typed.
+                if name == "plan-work-idle" {
+                    st.work.stop(day.at(16 * 60 + 29));
+                    st.drafts.insert(Field::Work, smooth_core::edit::TextBox::new("si"));
+                }
             }
             if name.starts_with("plan-board") {
                 st.plan_at = Some(BOARD);
