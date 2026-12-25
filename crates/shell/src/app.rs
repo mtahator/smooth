@@ -1517,6 +1517,10 @@ impl App {
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
+            // Start belongs to its key among the apps, and nothing opens from a bar that is away.
+            let side = self.st.cfg.bar.side(island);
+            let moved = island == Island::Pill && (what == What::Start && side != self.st.cfg.bar.side(Island::Apps) || s.only.is_some_and(|e| e != side));
+            let island = if moved { Island::Apps } else { island };
             s.island(island).or_else(|| s.island(Island::Pill))
         });
         let fresh = self.panel() != Some(&what);
