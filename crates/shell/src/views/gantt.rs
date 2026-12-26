@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn bars_are_dragged_by_days() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false, accent: None };
         let mut st = State::new(Default::default(), look);
         let today = st.today();
         let id = st.plan.add_project("x", None);
