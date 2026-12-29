@@ -283,12 +283,20 @@ fn wifi(ui: &mut Ui, mut a: Rect) {
     a.cut_bottom(10.0);
     if !on {
         ui.empty(a, g::WIFI[0], tr("Wi-Fi is off"), "");
-    } else if st.net.blocked {
+    } else if st.net.blocked && st.net.networks.is_empty() {
         ui.empty(rect(a.x, a.y, a.w, a.h - 40.0), g::PLACE, tr("Windows hides the network list"), tr("Allow location access for desktop apps"));
         ui.button(rect(a.cx() - 90.0, a.bottom() - 110.0, 180.0, 34.0), None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-location".into()));
     } else if st.net.networks.is_empty() {
         ui.empty(a, g::WIFI[4], tr("Looking for networks…"), "");
     } else {
+        if st.net.blocked {
+            let mut note = a.cut_top(40.0).inset(4.0, 0.0);
+            ui.button(note.cut_right(110.0).inset(0.0, 4.0), None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-location".into()));
+            note.cut_right(8.0);
+            ui.text(tr("Saved networks"), rect(note.x, note.y + 2.0, note.w, 20.0), 13.0, 600, ui.c.text);
+            ui.text(tr("Windows hides the ones nearby"), rect(note.x, note.y + 20.0, note.w, 16.0), 11.5, 400, ui.c.dim);
+            a.cut_top(6.0);
+        }
         let ask = st.wifi_ask.is_some() as u8 as f32 * 46.0;
         ui.out.body = Some((a, st.net.networks.len() as f32 * 48.0 + ask));
     }

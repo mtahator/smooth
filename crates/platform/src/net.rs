@@ -40,6 +40,7 @@ pub struct Net {
     pub bluetooth: Option<bool>,
     pub networks: Vec<Wifi>,
     /// Windows wants the location permission before it lists networks.
+    /// `networks` then holds the saved ones instead.
     pub blocked: bool,
     /// The network that could not be joined last time.
     pub failed: Option<String>,
@@ -142,9 +143,42 @@ impl Wlan {
             Ok(out)
         }
     }
+    /// The networks this computer remembers, in the order Windows prefers them.
+    /// Unlike the ones in the air, these can be read without the location permission.
+    fn saved(&self) -> Vec<Wifi> {
+        unsafe {
+            let mut l = std::ptr::null_mut();
+            if WlanGetProfileList(self.handle, &self.interface, None, &mut l) != 0 || l.is_null() {
+                return vec![];
+            }
+            let out = std::slice::from_raw_parts((*l).ProfileInfo.as_ptr(), (*l).dwNumberOfItems as usize)
+                .iter()
+                .map(|p| {
+                    let name = crate::util::text(&p.strProfileName);
+                    Wifi { ssid: name.clone(), known: true, profile: name, ..Default::default() }
+                })
+                .collect();
+            WlanFreeMemory(l as _);
+            out
+        }
+    }
+    fn join(&self, profile: &str) {
+        let name = HSTRING::from(profile);
+        let c = WLAN_CONNECTION_PARAMETERS { wlanConnectionMode: wlan_connection_mode_profile, strProfile: PCWSTR(name.as_ptr()), dot11BssType: dot11_BSS_type_any, ..Default::default() };
+        unsafe { WlanConnect(self.handle, &self.interface, &c, None) };
+    }
     /// `true` when a new password is being tried.
     fn connect(&self, ssid: &str, password: Option<&str>) -> bool {
-        let list = self.list().unwrap_or_default();
+        let list = match self.list() {
+            Ok(l) => l,
+            // Nothing in the air can be seen, but a remembered network can still be joined.
+            Err(_) => {
+                if password.is_none() && self.saved().iter().any(|w| w.ssid == ssid) {
+                    self.join(ssid);
+                }
+                return false;
+            }
+        };
         // Gone since the list was shown.
         let Some(w) = list.iter().find(|w| w.ssid == ssid) else { return false };
         let save = |xml: String, replace: bool| unsafe {
@@ -163,9 +197,7 @@ impl Wlan {
             }
             None => return false,
         };
-        let name = HSTRING::from(name);
-        let c = WLAN_CONNECTION_PARAMETERS { wlanConnectionMode: wlan_connection_mode_profile, strProfile: PCWSTR(name.as_ptr()), dot11BssType: dot11_BSS_type_any, ..Default::default() };
-        unsafe { WlanConnect(self.handle, &self.interface, &c, None) };
+        self.join(name);
         password.is_some()
     }
     fn forget(&self, profile: &str) {
@@ -275,9 +307,9 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                     later(&own, 2500, Cmd::Scan);
                 }
                 Cmd::Check(ssid, left) => {
-                    if let Some(w) = Wlan::open() {
-                        let on = w.list().is_ok_and(|l| l.iter().any(|w| w.ssid == ssid && w.connected));
-                        if on {
+                    // Without a list there is no telling, and a good password must not be forgotten.
+                    if let Some((w, list)) = Wlan::open().and_then(|w| w.list().ok().map(|l| (w, l))) {
+                        if list.iter().any(|w| w.ssid == ssid && w.connected) {
                             later(&own, 0, Cmd::Scan);
                         } else if left > 0 {
                             later(&own, 1500, Cmd::Check(ssid, left - 1));
@@ -304,10 +336,23 @@ pub fn start(post: Post<Net>) -> Sender<Cmd> {
                     unsafe { WlanScan(w.handle, &w.interface, None, None, None) };
                     match w.list() {
                         Ok(l) => (net.networks, net.blocked) = (l, false),
-                        Err(e) => net.blocked = e == ERROR_ACCESS_DENIED.0,
+                        Err(e) => {
+                            net.blocked = e == ERROR_ACCESS_DENIED.0;
+                            if net.blocked {
+                                net.networks = w.saved();
+                            }
+                        }
                     }
                 }
                 net.devices = if net.bluetooth == Some(true) { paired() } else { vec![] };
+            }
+            if net.blocked {
+                for w in &mut net.networks {
+                    w.connected = net.wireless && w.ssid == net.name;
+                    w.signal = if w.connected { net.bars as u32 * 25 } else { 0 };
+                }
+                // Stable, so the others keep Windows' order.
+                net.networks.sort_by_key(|w| !w.connected);
             }
             if last.as_ref() != Some(&net) {
                 last = Some(net.clone());
