@@ -25,6 +25,27 @@ pub fn file() -> Option<String> {
     }
 }
 
+/// Any files, as many as wanted, to be attached. Blocks, so call it on its own thread.
+pub fn files() -> Vec<String> {
+    let mut out = vec![];
+    unsafe {
+        CoUninitialize();
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _ = (|| -> Result<()> {
+            let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
+            d.SetOptions(d.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM)?;
+            d.SetTitle(&HSTRING::from(tr("Attach a file")))?;
+            d.Show(None)?;
+            let all = d.GetResults()?;
+            for i in 0..all.GetCount()? {
+                out.push(smooth_platform::util::take(all.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?));
+            }
+            Ok(())
+        })();
+    }
+    out
+}
+
 /// Where the pointer is while a colour is being picked: x above, y below.
 static AT: AtomicI64 = AtomicI64::new(0);
 static STATE: AtomicU8 = AtomicU8::new(IDLE);

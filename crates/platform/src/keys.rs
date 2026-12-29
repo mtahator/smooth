@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 use windows::Win32::Foundation::*;
+use windows::Win32::Globalization::{GetLocaleInfoW, LOCALE_SISO639LANGNAME};
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -34,6 +35,32 @@ pub enum Key {
     Hot(u8, u16),
     /// The keys pressed while a new shortcut was being asked for.
     Recorded(u8, u16),
+    /// Caps Lock was pressed.
+    Caps,
+    /// A key that may have switched the language was let go.
+    Layout,
+}
+
+static CAPS_ON: AtomicBool = AtomicBool::new(false);
+pub fn caps() -> bool {
+    CAPS_ON.load(Relaxed)
+}
+/// The language typed in the window in front, as two letters. `None` where it cannot be told.
+pub fn language() -> Option<String> {
+    unsafe {
+        let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        let id = GetKeyboardLayout(thread).0 as usize as u32 & 0xFFFF;
+        let mut name = [0u16; 16];
+        let n = if id == 0 { 0 } else { GetLocaleInfoW(id, LOCALE_SISO639LANGNAME, Some(&mut name)) };
+        (n > 1).then(|| String::from_utf16_lossy(&name[..n as usize - 1]).to_uppercase())
+    }
+}
+/// Give the window in front the next language.
+pub fn next_language() {
+    // INPUTLANGCHANGE_FORWARD and HKL_NEXT.
+    unsafe {
+        let _ = PostMessageW(Some(GetForegroundWindow()), WM_INPUTLANGCHANGEREQUEST, WPARAM(2), LPARAM(1));
+    }
 }
 
 pub static WIN: AtomicBool = AtomicBool::new(false);
@@ -287,7 +314,19 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                             p(Key::SwitchDone);
                         }
                     }
+                    let was = m.down[k.vkCode as usize & 255];
                     let v = m.step(k.vkCode as u16, down, &on);
+                    // These two only tell; the key goes its way.
+                    let key = VIRTUAL_KEY(k.vkCode as u16);
+                    let told = if key == VK_CAPITAL && down && !was {
+                        CAPS_ON.fetch_xor(true, Relaxed);
+                        Some(Key::Caps)
+                    } else {
+                        (!down && matches!(key, VK_LSHIFT | VK_RSHIFT | VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN)).then_some(Key::Layout)
+                    };
+                    if let (Some(t), Some(p)) = (told, post.as_ref()) {
+                        p(t);
+                    }
                     if let (Some(key), Some(p)) = (v.key, post.as_ref()) {
                         // Before the shell gets to it, so the next key already goes to the switcher.
                         if matches!(key, Key::Switch(_)) {
@@ -318,6 +357,7 @@ pub fn start(post: Post<Key>) {
     if THREAD.load(Relaxed) != 0 {
         return;
     }
+    CAPS_ON.store(unsafe { GetKeyState(VK_CAPITAL.0 as i32) } & 1 != 0, Relaxed);
     let (tx, rx) = std::sync::mpsc::channel();
     crate::util::thread("keys", move || unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);

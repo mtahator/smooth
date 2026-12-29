@@ -30,6 +30,8 @@ pub enum Ev {
     /// The mouse was taken away in the middle of a drag.
     Lost,
     Wheel(isize, i32, i32, i32),
+    /// The brightness of the built-in screen, 0–100.
+    Brightness(u8),
     Key(u16),
     Char(char),
     Active(isize, bool),
@@ -51,6 +53,8 @@ pub enum Ev {
     /// Files or text dragged over a window; `None` when it leaves.
     Drag(isize, Option<(i32, i32)>),
     Drop(isize, Vec<String>, Option<String>),
+    /// A window of its own was asked to close.
+    Shut(isize),
     /// A screen reader or another tool wants something from the place with this number.
     Ask(isize, usize, crate::uia::Ask),
 }
@@ -184,6 +188,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     let s = &*(l.0 as *const POWERBROADCAST_SETTING);
                     if s.PowerSetting == windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE {
                         push(Ev::Visible(s.Data[0] != 0));
+                    } else if s.PowerSetting == windows::Win32::System::SystemServices::GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS {
+                        push(Ev::Brightness(s.Data[0]));
                     }
                 }
                 _ => push(Ev::Power),
@@ -215,7 +221,41 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     }
 }
 
+/// A window of its own, like any program has: it takes the keyboard, can be moved by its top and
+/// stays until it is closed.
+unsafe extern "system" fn dialog_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        match m {
+            WM_MOUSEACTIVATE | WM_SYSCOMMAND => DefWindowProcW(h, m, w, l),
+            WM_CLOSE => {
+                push(Ev::Shut(id(h)));
+                LRESULT(0)
+            }
+            // Alt+F4
+            WM_SYSKEYDOWN if w.0 as u16 == VK_F4.0 => {
+                push(Ev::Shut(id(h)));
+                LRESULT(0)
+            }
+            WM_NCHITTEST => {
+                let mut p = POINT { x: (l.0 & 0xffff) as i16 as i32, y: (l.0 >> 16 & 0xffff) as i16 as i32 };
+                let _ = ScreenToClient(h, &mut p);
+                let mut r = RECT::default();
+                let _ = GetClientRect(h, &mut r);
+                let k = r.bottom as f32 / crate::views::settings::H;
+                let title = (p.y as f32) < TITLE * k && (p.x as f32) < r.right as f32 - 70.0 * k;
+                LRESULT(if title { HTCAPTION } else { HTCLIENT } as isize)
+            }
+            // The system's own messages reach the other windows already.
+            WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_POWERBROADCAST | WM_QUERYENDSESSION | WM_ENDSESSION => DefWindowProcW(h, m, w, l),
+            _ => proc(h, m, w, l),
+        }
+    }
+}
+
+/// The strip at the top of such a window that moves it, in units of the interface.
+const TITLE: f32 = 56.0;
 pub const CLASS: PCWSTR = w!("SmoothShell");
+const DIALOG: PCWSTR = w!("SmoothShellDialog");
 const HOST: PCWSTR = w!("SmoothShellHost");
 
 pub fn register() -> Result<()> {
@@ -227,6 +267,12 @@ pub fn register() -> Result<()> {
             if RegisterClassW(&wc) == 0 {
                 return Err(Error::from_thread());
             }
+        }
+        // The icon of the program, for the taskbar and Alt+Tab.
+        let icon = LoadIconW(Some(hi.into()), PCWSTR(std::ptr::without_provenance(1))).unwrap_or_default();
+        let wc = WNDCLASSW { style: CS_DBLCLKS, lpfnWndProc: Some(dialog_proc), hInstance: hi.into(), lpszClassName: DIALOG, hCursor: LoadCursorW(None, IDC_ARROW)?, hIcon: icon, ..Default::default() };
+        if RegisterClassW(&wc) == 0 {
+            return Err(Error::from_thread());
         }
         Ok(())
     }
@@ -243,6 +289,8 @@ pub fn host() -> Result<isize> {
         let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, HOST, &home(), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None)?;
         let _ = RegisterShellHookWindow(h);
         let _ = RegisterPowerSettingNotification(h.into(), &windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
+        // Tells the level at once, and then every time the keys or anything else change it.
+        let _ = RegisterPowerSettingNotification(h.into(), &windows::Win32::System::SystemServices::GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS, DEVICE_NOTIFY_WINDOW_HANDLE);
         let _ = WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION);
         // Another instance may run without our rights, or with more.
         let _ = ChangeWindowMessageFilterEx(h, call_message(), MSGFLT_ALLOW, None);
@@ -270,6 +318,25 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
         }
         Ok((id(show), id(input)))
     }
+}
+/// An ordinary window that both shows and takes clicks. Hidden until asked for.
+pub fn dialog(title: &str, x: i32, y: i32, w: i32, h: i32) -> Result<isize> {
+    unsafe {
+        let hi = GetModuleHandleW(None)?;
+        let style = WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX;
+        let win = CreateWindowExW(WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP, DIALOG, &HSTRING::from(title), style, x, y, w, h, None, None, Some(hi.into()), None)?;
+        use windows::Win32::Graphics::Dwm::*;
+        let round = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(win, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, size_of_val(&round) as u32);
+        Ok(id(win))
+    }
+}
+/// Show a window of its own, in front of the others, with the keyboard.
+pub fn bring(h: isize) {
+    unsafe {
+        let _ = ShowWindow(hwnd(h), if IsIconic(hwnd(h)).as_bool() { SW_RESTORE } else { SW_SHOW });
+    }
+    focus(h);
 }
 /// Let the window take clicks in these rounded boxes (`left, top, right, bottom, radius`) only.
 pub fn region(input: isize, boxes: &[(i32, i32, i32, i32, i32)]) {

@@ -51,6 +51,10 @@ fn class(h: HWND) -> String {
     let n = unsafe { GetClassNameW(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
+/// Is this the bare desktop?
+pub fn desktop(h: isize) -> bool {
+    h != 0 && matches!(class(hwnd(h)).as_str(), "Progman" | "WorkerW")
+}
 fn cloaked(h: HWND) -> bool {
     let mut v = 0u32;
     unsafe {

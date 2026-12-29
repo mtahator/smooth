@@ -1,6 +1,7 @@
 //! Springs that can be interrupted at any moment without a jump, and the motion
 //! tokens the shell is built from. No OS code.
 
+pub mod blob;
 use std::time::{Duration, Instant};
 
 /// A mass-1 spring. `omega` is the undamped angular frequency in rad/s, `zeta` the damping ratio.
@@ -185,6 +186,16 @@ impl Motion {
     /// what is close swings the most, so the bar looks fullest where the pointer is.
     pub fn emerge(&self, near: f32) -> Option<Spring> {
         self.spring(23.0 + 4.0 * near, 0.78 - 0.24 * near)
+    }
+    /// The island at the top waking: it falls, then spreads and stands up, each past its size.
+    pub fn wake_fall(&self) -> Option<Spring> {
+        self.spring(22.0, 0.72)
+    }
+    pub fn wake_wide(&self) -> Option<Spring> {
+        self.spring(19.0, 0.58)
+    }
+    pub fn wake_tall(&self) -> Option<Spring> {
+        self.spring(27.0, 0.5)
     }
     /// Going back over it.
     pub fn sink(&self) -> Option<Spring> {

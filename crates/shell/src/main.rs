@@ -1,15 +1,20 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod acts;
+mod answers;
 mod api;
+mod assist;
 mod app;
 mod clips;
 mod drop;
 mod guard;
+mod history;
 mod icons;
 mod input;
 mod install;
 mod jobs;
 mod layout;
+mod live;
+mod mood;
 mod notes;
 mod overlay;
 mod pick;
@@ -19,6 +24,7 @@ mod search;
 mod state;
 mod surface;
 mod take;
+mod tools;
 mod ui;
 mod uia;
 mod update;

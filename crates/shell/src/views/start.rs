@@ -28,16 +28,20 @@ fn listed(st: &State) -> &[smooth_platform::apps::App] {
         &[]
     }
 }
+/// How high the list of what was found stands.
+pub fn list_height(st: &State) -> f32 {
+    let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
+    // Enough for any of them, so that it stays as it is while going through the list.
+    st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max)
+}
 fn searching(st: &State) -> bool {
     !st.draft(Field::Search).trim().is_empty()
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if searching(st) {
-        let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
-        // Enough for any of them, so that it stays as it is while going through the list.
-        let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
-        return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
+        let chips = if st.attached.is_empty() { 0.0 } else { 38.0 };
+        return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + chips + list_height(st) + 12.0 + 20.0 + PAD);
     }
     let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;
     let recent = if st.cfg.search.recent { st.recent.len().min(6).div_ceil(2) as f32 } else { 0.0 };
@@ -50,9 +54,8 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
-    let top = a.cut_top(48.0);
-    ui.field(top, Field::Search, tr("Search apps, files and the web"), Some(g::SEARCH), 15.0);
-    a.cut_top(12.0);
+    super::spotlight::bar(ui, &mut a, tr("Search apps, files and the web"));
+    a.cut_top(8.0);
     if searching(st) {
         return results(ui, a);
     }
@@ -136,10 +139,36 @@ pub fn body(ui: &mut Ui) {
     }
 }
 
-fn results(ui: &mut Ui, mut a: Rect) {
+/// Beside a command: what it will make, part by part.
+fn will_make(ui: &mut Ui, mut side: Rect, t: &crate::answers::Told, row: usize) {
+    let c = ui.c;
+    let tile = side.cut_top(54.0).center(52.0, 52.0);
+    ui.p.fill(tile, 15.0, c.accent.alpha(0.18));
+    ui.p.icon(t.glyph, tile, 24.0, c.accent);
+    side.cut_top(8.0);
+    ui.center(&t.title, side.cut_top(24.0), 16.0, 600, c.text);
+    ui.center(t.what, side.cut_top(18.0), 12.0, 400, c.dim);
+    side.cut_top(10.0);
+    ui.button(side.cut_bottom(36.0), None, tr("Create"), Kind::Primary, Act::Result(row));
+    for (label, value) in [(tr("When"), &t.when), (tr("Project"), &t.project), (tr("About"), &t.about)] {
+        if value.is_empty() || side.h < 30.0 {
+            continue;
+        }
+        ui.p.fill(side.cut_top(1.0), 0.0, c.line);
+        let mut r = side.cut_top(29.0);
+        ui.text(label, r.cut_left(58.0), 11.5, 400, c.faint);
+        ui.text(value, r, 12.5, 600, c.text);
+    }
+}
+
+pub fn results(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut foot = a.cut_bottom(20.0);
-    for (key, what) in [("Enter", tr("Open")), ("Ctrl + Enter", tr("As administrator")), ("↑ ↓", tr("Choose")), ("Esc", tr("Close"))] {
+    // What Enter does here, and only a program can be run as administrator.
+    let chosen = st.results.get(st.selected).map(|h| &h.act);
+    let enter = if matches!(chosen, Some(Act::Tool(Tool::Attach(_)))) { tr("Attach") } else { tr("Open") };
+    let admin = matches!(chosen, Some(Act::Launch(_))).then(|| ("Ctrl + Enter", tr("As administrator")));
+    for (key, what) in [Some(("Enter", enter)), admin, Some(("↑ ↓", tr("Choose"))), Some(("Esc", tr("Close")))].into_iter().flatten() {
         let w = ui.p.measure(key, 11.0, 600) + 12.0;
         let k = foot.cut_left(w);
         ui.p.fill(k, 6.0, c.track);
@@ -184,6 +213,11 @@ fn results(ui: &mut Ui, mut a: Rect) {
     let Some(h) = st.results.get(st.selected) else { return };
     ui.card(side);
     side = side.inset(14.0, 16.0);
+    if let Act::Tool(Tool::Cmd(cmd)) = &h.act {
+        if let Some(told) = crate::answers::told(st, cmd) {
+            return will_make(ui, side, &told, st.selected);
+        }
+    }
     let file = matches!(h.icon, IconRef::File(_));
     let pic = side.cut_top(if file { 76.0 } else { 62.0 });
     match &h.icon {
@@ -194,7 +228,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
     ui.center(&h.title, side.cut_top(24.0), 16.0, 600, c.text);
     ui.center(if h.sub.is_empty() { h.kind } else { &h.sub }, side.cut_top(20.0), 12.0, 400, c.dim);
     side.cut_top(12.0);
-    ui.button(side.cut_top(36.0), None, tr("Open"), Kind::Primary, Act::Result(st.selected));
+    ui.button(side.cut_top(36.0), None, enter, Kind::Primary, Act::Result(st.selected));
     for (gl, l, act) in &h.more {
         if side.h < LINE {
             break;

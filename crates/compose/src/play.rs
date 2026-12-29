@@ -50,6 +50,26 @@ impl Carrier {
         scale(&self.visual, start(from.scale), 1.0, on, after)?;
         fade(&self.visual, start(0.0), 1.0, time, after)
     }
+    /// The island at the top waking: a drop at the edge of the screen that falls into place and
+    /// spreads out sideways, wider than it will be and back.
+    pub fn wake(&self, lift: f32, fall: Option<Spring>, wide: Option<Spring>, tall: Option<Spring>, time: Duration) -> Result<()> {
+        let hidden = self.gone.take().is_some_and(|t| Instant::now() >= t);
+        let start = |v| hidden.then_some(v);
+        let late = |f: u32| if hidden { time * f / 4 } else { Duration::ZERO };
+        go(&self.visual, h!("Offset.X"), None, 0.0, fall, Duration::ZERO)?;
+        go(&self.visual, h!("Offset.Y"), start(-lift), 0.0, fall, Duration::ZERO)?;
+        go(&self.visual, h!("Scale.Y"), start(0.28), 1.0, tall, Duration::ZERO)?;
+        go(&self.visual, h!("Scale.X"), start(0.11), 1.0, wide, late(2))?;
+        fade(&self.visual, start(0.0), 1.0, time, Duration::ZERO)
+    }
+    /// And back: it draws itself together into a drop, which slips over the edge.
+    pub fn doze(&self, lift: f32, on: Option<Spring>, time: Duration) -> Result<()> {
+        self.gone.set(Some(Instant::now() + time * 4));
+        go(&self.visual, h!("Scale.X"), None, 0.11, on, Duration::ZERO)?;
+        go(&self.visual, h!("Scale.Y"), None, 0.28, on, time)?;
+        go(&self.visual, h!("Offset.Y"), None, -lift, on, time * 3 / 2)?;
+        fade(&self.visual, None, 0.0, time, time * 3)
+    }
     /// Go there and disappear.
     pub fn leave(&self, to: Away, on: Option<Spring>, after: Duration, time: Duration) -> Result<()> {
         self.gone.set(Some(Instant::now() + after + time));

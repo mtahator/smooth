@@ -83,6 +83,7 @@ pub mod g {
     pub const BOLT: char = '\u{E945}';
     pub const CAFE: char = '\u{EC32}';
     pub const SCREEN: char = '\u{E7F4}';
+    pub const SILENT: char = '\u{E7ED}';
     pub const PLACE: char = '\u{E707}';
     pub const CAST: char = '\u{EC15}';
     pub const PICKER: char = '\u{EF3C}';
@@ -346,7 +347,7 @@ impl<'a, 'p> Ui<'a, 'p> {
         let empty = Default::default();
         let t = self.st.drafts.get(&f).unwrap_or(&empty);
         let on = self.st.field == Some(f);
-        let secret = f == Field::WifiPassword;
+        let secret = matches!(f, Field::WifiPassword | Field::ApiKey | Field::VaultPass | Field::VaultAgain | Field::VaultNew | Field::VaultValue);
         let mask = |s: String| if secret { "•".repeat(s.chars().count()) } else { s };
         let shown = mask(t.text.clone());
         if shown.is_empty() {

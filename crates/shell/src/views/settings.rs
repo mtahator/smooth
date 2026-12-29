@@ -26,6 +26,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Search => (g::SEARCH, tr("Start and search")),
         Page::Alerts => (g::BELL, tr("Notifications")),
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
+        Page::Assistant => (g::EDIT, tr("Assistant")),
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
@@ -165,6 +166,10 @@ impl List<'_, '_, '_> {
             Run::Awake => tr("Keep awake"),
             Run::Screenshot => tr("Screenshot"),
             Run::Settings => tr("Settings"),
+            Run::Spotlight => tr("Search bar"),
+            Run::Reminders => tr("Reminders"),
+            Run::Notes => tr("Notes"),
+            Run::Blackout => tr("Black screen"),
         };
         let Some(q) = self.row(name, "", 250.0) else { return };
         let label = match keys {
@@ -263,9 +268,12 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Theme"), "", picks!(cfg.look.theme, look.theme; tr("Dark") => Theme::Dark, tr("Light") => Theme::Light, tr("Like Windows") => Theme::Auto));
             l.pick(
                 tr("Background"),
-                tr("Live blurs what is behind; wallpaper costs less"),
+                tr("Live hides Smooth from screenshots"),
                 picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Frosted") => Glass::Frost, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
             );
+            if matches!(cfg.look.glass, Glass::Live | Glass::Wallpaper) {
+                l.slide(tr("Blur"), &format!("{:.0} %", cfg.look.blur * 100.0), cfg.look.blur, Slide::Blur);
+            }
             if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, cfg.look.tint / 0.95, None, tr("Tint"), Slide::Tint);
@@ -378,12 +386,17 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
+            l.section(tr("Folders for attaching and finding"));
+            for (i, dir) in cfg.search.folders.iter().enumerate() {
+                l.button(dir, "", tr("Remove"), Act::Tool(Tool::RemoveFolder(i)));
+            }
+            l.field(tr("Add a folder"), tr("Its files are found by name after a #"), Field::Folder, "D:\\Papers");
             l.section(tr("Good to know"));
-            l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
+            l.note(tr("Type a sum to calculate it, “/t 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
         }
         Page::Alerts => {
             l.section(tr("Notifications"));
-            l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
+            l.toggle(tr("Do not disturb"), tr("The island at the top is put away and new ones wait in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
             l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; "4 s" => 4, "6 s" => 6, "10 s" => 10, "20 s" => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
@@ -445,6 +458,43 @@ fn rows(l: &mut List, p: Page) {
                 }
             }
             l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
+        }
+        Page::Assistant => {
+            use smooth_core::ai;
+            let url = ai::endpoint(&cfg.ai.url);
+            let (strong, simple) = crate::assist::models(&cfg.ai);
+            l.section(tr("Service"));
+            l.field(tr("API address"), tr("Leave it empty for Claude; other services are asked the OpenAI way"), Field::ApiUrl, if cfg.ai.url.is_empty() { "https://api.anthropic.com/v1" } else { &cfg.ai.url });
+            l.field(tr("API key"), tr("Type it and press Enter; Windows keeps it, not a file"), Field::ApiKey, "sk-…");
+            if st.ai_key {
+                l.button(tr("The key is saved"), ai::host(&url), tr("Remove"), Act::Tool(Tool::ForgetKey));
+            }
+            let (says, more) = match &st.probe {
+                Probe::Never => (tr("Sends a very short question to each model").to_string(), None),
+                Probe::Busy(_) => (tr("Checking…").to_string(), None),
+                Probe::Done(true, models) => (format!("{}: {models}", tr("Connected")), None),
+                Probe::Done(false, why) => (tr("Not connected").to_string(), Some(why.clone())),
+            };
+            l.button(tr("Test connection"), &says, tr("Test"), Act::Tool(Tool::TestKey));
+            if let Some(why) = more {
+                l.note(&why);
+            }
+            l.section(tr("Models"));
+            l.field(tr("Strong model"), tr("For planning projects and hard questions"), Field::StrongModel, &strong);
+            l.field(tr("Simple model"), tr("For quick, easy questions"), Field::SimpleModel, &simple);
+            l.pick(tr("Answer questions with"), tr("Projects are always planned with the strong one"), picks!(cfg.ai.quick, ai.quick; tr("Strong") => false, tr("Simple") => true));
+            l.field(tr("About me"), tr("Sent along with every question; press Enter to keep it"), Field::About, &cfg.ai.about);
+            l.section(tr("What is sent"));
+            l.note(tr("Only when you ask: the question, the files you attached, today's date and what is written under About me."));
+            l.note(&format!("{}: {}", tr("Sent to"), ai::host(&url)));
+            l.section(tr("This month"));
+            let u = &st.ai_used;
+            let cost = if ai::official(&url) {
+                format!("{}: {}  ·  {} ${:.3}", tr("Questions"), u.asked, tr("about"), u.cost as f64 / 1e6)
+            } else {
+                format!("{}: {}  ·  {}: {}", tr("Questions"), u.asked, tr("Tokens"), u.input + u.output)
+            };
+            l.note(&cost);
         }
         Page::Ai => {
             l.section(tr("Where the numbers come from"));

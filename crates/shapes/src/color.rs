@@ -161,13 +161,19 @@ impl Palette {
     /// where it leaves, faint along the way.
     pub fn edge(&self) -> [(f32, Color); 4] {
         let a = |k: f32| self.rim.alpha((self.rim.a * k).min(1.0));
-        [(0.0, a(2.3)), (0.28, a(0.75)), (0.72, a(0.4)), (1.0, a(1.4))]
+        [(0.0, a(1.7)), (0.22, a(0.3)), (0.74, a(0.08)), (1.0, a(0.95))]
+    }
+    /// The wide, faint light caught in the body of the glass along its top and bottom.
+    pub fn depth(&self) -> [(f32, Color); 4] {
+        let k = if self.flat { 0.0 } else if self.dark { 1.0 } else { 3.0 };
+        let a = |v: f32| Color::WHITE.alpha((v * k).min(1.0));
+        [(0.0, a(0.06)), (0.24, a(0.012)), (0.8, a(0.0)), (1.0, a(0.035))]
     }
     /// The soft light just inside the edge that makes the glass look thick, from top to bottom.
     pub fn bevel(&self) -> [(f32, Color); 4] {
         let a = |k: f32| Color::WHITE.alpha(k * if self.dark { 1.0 } else { 3.0 });
         let a = |k: f32| a(if self.flat { 0.0 } else { k });
-        [(0.0, a(0.11)), (0.3, a(0.0)), (0.8, a(0.0)), (1.0, a(0.055))]
+        [(0.0, a(0.075)), (0.3, a(0.0)), (0.8, a(0.0)), (1.0, a(0.035))]
     }
     /// Frosted glass: clear, so that what lies under it shows through. `strength` is how much colour
     /// it has, from none at all.
@@ -195,7 +201,7 @@ impl Palette {
         let mut p = Self::new(true, accent, 0.95);
         p.tint = (Color::BLACK, Color::BLACK);
         p.solid = Color::BLACK;
-        p.rim = Color::WHITE.alpha(0.04);
+        p.rim = Color::WHITE.alpha(0.022);
         p.flat = true;
         p
     }

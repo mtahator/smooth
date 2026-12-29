@@ -422,6 +422,7 @@ impl App {
                     "projects" => What::Plan,
                     "settings" => What::Settings(Page::General),
                     "start" => What::Start,
+                    "spotlight" => What::Spotlight,
                     "quick" => What::Quick(Quick::Main),
                     "weather" => What::Weather,
                     other => return Err(format!("no such view: {other}")),

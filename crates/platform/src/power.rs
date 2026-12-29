@@ -301,6 +301,18 @@ fn level(m: isize, own: Option<isize>, set: Option<f32>) -> Option<f32> {
     (own == Some(m)).then(|| panel(set)).flatten().or_else(|| hdr(m, set)).or_else(|| external(m, set))
 }
 
+fn own_now() -> Option<isize> {
+    own_panel(&crate::util::monitors(), built_in_names().as_deref())
+}
+/// The brightness of those of these screens that have one that can be set.
+pub(crate) fn levels(monitors: &[isize]) -> Vec<(isize, f32)> {
+    let own = own_now();
+    monitors.iter().filter_map(|m| level(*m, own, None).map(|v| (*m, v))).collect()
+}
+pub(crate) fn set_level(monitor: isize, value: f32) {
+    level(monitor, own_now(), Some(value));
+}
+
 pub fn brightness(post: Post<Vec<Screen>>) -> Sender<Cmd> {
     let (tx, rx) = channel::<Cmd>();
     crate::util::thread("brightness", move || {

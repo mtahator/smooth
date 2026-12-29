@@ -84,6 +84,12 @@ impl App {
         }
         self.keep_as(c.kind, c.picture);
         let Some(id) = self.st.stash.items.first().map(|i| i.id) else { return };
+        // A screenshot is offered in its own way.
+        if !shot {
+            self.st.copied = Some((id, Instant::now() + COPY_STAYS));
+            self.st.split.set(0.0);
+            self.dirty |= topic::VIEW;
+        }
         if editing {
             self.sketch = Some(id);
         } else if let Some(p) = c.small.filter(|_| shot) {
@@ -177,6 +183,8 @@ impl App {
         self.dirty |= topic::LISTS;
     }
     pub fn open_clips(&mut self) {
+        // Seen; the island can let go of it.
+        self.st.copied = None;
         self.st.drafts.insert(Field::Clips, TextBox::default());
         self.st.now = util::local_now();
         self.sort_clips(Sort::All);

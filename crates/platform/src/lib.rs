@@ -5,8 +5,14 @@
 pub mod agents;
 pub mod apps;
 pub mod audio;
+pub mod backdrop;
+pub mod blackout;
 pub mod clipboard;
 pub mod files;
+pub mod names;
+pub mod vault;
+pub mod secret;
+pub mod folders;
 pub mod image;
 pub mod keys;
 pub mod media;

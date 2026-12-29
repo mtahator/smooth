@@ -1,7 +1,7 @@
 //! Doing what was asked for.
 use crate::app::{App, Tick};
 use crate::jobs::{self, Msg};
-use crate::overlay::{grows_from, panel_owner, Slot};
+use crate::overlay::{grows_from, panel_owner, Slot, DIALOG, VAULT_WINDOW};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
@@ -10,6 +10,7 @@ use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
+use smooth_core::config::Island;
 use smooth_core::{quickadd, Rect};
 use smooth_platform::{apps, audio, clipboard, keys, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
@@ -25,13 +26,37 @@ pub struct At {
 }
 
 impl App {
-    pub fn act(&mut self, a: Act, at: At) {
+    pub fn act(&mut self, a: Act, mut at: At) {
+        let island = at.slot == Slot::Bar(Island::Pill) && self.st.cfg.bar.side(Island::Pill) == smooth_core::config::Edge::Top;
+        // Something that leads elsewhere: the island has done its part and gathers itself up.
+        let leaves = island
+            && match &a {
+                Act::Open(w) => !matches!(w, What::Menu(_)),
+                Act::Toggle(_) | Act::Url(_) | Act::App(_) | Act::NewWindow(_) | Act::NoteOpen(_) | Act::NoteShow(_) | Act::Agent(_) | Act::PlanShow(..) => true,
+                _ => false,
+            };
+        // What opens from it stands in the middle of the screen, not under the key that was pressed.
+        if leaves {
+            if let Some(w) = self.screen(at.monitor).map(|s| s.ctx.w) {
+                at.from = Rect { x: w / 2.0, y: 0.0, w: 0.0, h: 0.0 };
+            }
+        }
+        self.perform(a, at);
+        if leaves {
+            self.shut = true;
+            self.cancel(Tick::Open);
+            self.close_island();
+            self.after(Tick::Look, 50);
+        }
+    }
+    fn perform(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it.
         if at.slot == Slot::Menu {
             self.close_menu();
         }
         match a {
             Act::None | Act::Slide(_) => {}
+            Act::Tool(t) => self.tool(t),
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
                 if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
@@ -53,7 +78,40 @@ impl App {
                     self.open(w, Some(at.monitor), from)
                 }
             }
+            Act::Close if at.monitor == DIALOG || at.monitor == VAULT_WINDOW => self.close_window(at.monitor),
             Act::Close => self.close(true),
+            Act::Island(card) => {
+                // Looked at, they leave the island; the list of notifications still has them.
+                if card == crate::state::Card::Notes {
+                    self.st.notes_top = 0;
+                    self.st.unfolded.clear();
+                    let mut seen = std::mem::take(&mut self.st.unseen);
+                    seen.append(&mut self.st.viewing);
+                    self.st.viewing = seen;
+                    if self.st.toast.as_ref().is_some_and(|t| t.to == To::Sender) {
+                        self.st.toast = None;
+                    }
+                    self.dirty |= topic::PILL;
+                }
+                self.st.island = Some(card);
+                self.dirty |= topic::VIEW;
+            }
+            Act::NextLanguage => {
+                keys::next_language();
+                self.after(Tick::Lang, 150);
+            }
+            Act::TimerAdd(more) => {
+                if let Some(t) = &mut self.st.timer {
+                    let d = Duration::from_secs(more as u64);
+                    t.total += more;
+                    match &mut t.paused {
+                        Some(left) => *left += d,
+                        None => t.ends += d,
+                    }
+                }
+                self.cancel(Tick::Second);
+                self.dirty |= topic::TIMER | topic::VIEW;
+            }
             Act::Arrange(on) => {
                 self.close(false);
                 (self.st.arrange, self.st.peek) = (on, None);
@@ -214,9 +272,61 @@ impl App {
                 }
             }
             Act::NoteDismiss(id) => self.dismiss(id),
+            Act::NoteShow(i) => {
+                let Some(n) = self.take_note(i) else { return };
+                match n {
+                    notify::Note { link: Some(l), .. } => self.act(Act::Url(l), at),
+                    n if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
+                    _ => {}
+                }
+            }
+            Act::NoteDrop(i) => {
+                self.take_note(i);
+            }
+            Act::NoteFold(app) => {
+                match self.st.unfolded.iter().position(|a| *a == app) {
+                    Some(i) => {
+                        self.st.unfolded.remove(i);
+                    }
+                    None => self.st.unfolded.push(app),
+                }
+                self.st.notes_top = 0;
+                self.dirty |= topic::NOTES | topic::VIEW | topic::PILL;
+            }
+            Act::NoteDropApp(app) => {
+                let ids: Vec<u32> = self.st.notes.iter().filter(|n| crate::history::key(n) == app).map(|n| n.id).collect();
+                for id in ids {
+                    self.dismiss(id);
+                }
+                if self.st.island == Some(crate::state::Card::Notes) && self.st.viewing.is_empty() {
+                    self.close_island();
+                }
+                self.dirty |= topic::VIEW | topic::PILL;
+            }
+            Act::NoteMute(app) => {
+                let k = app.clone();
+                if self.st.cfg.alerts.muted.contains(&app) {
+                    self.set(move |c| c.alerts.muted.retain(|x| *x != k));
+                } else {
+                    self.set(move |c| c.alerts.muted.push(k));
+                    // It leaves the island; the list still has what it said.
+                    self.st.unseen.retain(|n| n.aumid != app);
+                    self.st.viewing.retain(|n| n.aumid != app);
+                    if self.st.toast.as_ref().is_some_and(|t| t.note.aumid == app) {
+                        self.st.toast = None;
+                    }
+                    if self.st.island == Some(crate::state::Card::Notes) && self.st.viewing.is_empty() {
+                        self.close_island();
+                    }
+                }
+                self.dirty |= topic::NOTES | topic::VIEW | topic::PILL;
+            }
             Act::NotesClear => {
                 let _ = self.to.notes.send(notify::Cmd::Clear);
                 self.st.notes.clear();
+                self.st.unseen.clear();
+                self.st.viewing.clear();
+                self.keep_notes();
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
             }
@@ -232,6 +342,9 @@ impl App {
             Act::PlanOpen(p) => {
                 self.set_field(None);
                 (self.st.plan_at, self.st.plan_pick, self.st.plan_sure) = (p, None, false);
+                if p == Some(MEMOS) && self.st.memo_at.and_then(|id| self.st.memos.get(id)).is_none() {
+                    self.st.memo_at = self.st.memos.listed().first().map(|m| m.id);
+                }
                 self.load_note();
                 // On the work page one can type at once.
                 if p == Some(WORK) {
@@ -526,6 +639,7 @@ impl App {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
             }
+            Act::Url(u) if u == "smooth:reminders" => self.show_page(REMINDERS),
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
@@ -598,6 +712,10 @@ impl App {
                     self.dirty |= topic::UPDATE;
                     crate::update::fetch(&self.link, r, self.run.trial);
                 }
+            }
+            Act::Blackout => {
+                self.close(true);
+                smooth_platform::blackout::show();
             }
             Act::ColorPicker => {
                 self.close(false);
@@ -683,14 +801,30 @@ impl App {
         self.st.timer = Some(Timer { total: secs, ends: Instant::now() + Duration::from_secs(secs.max(1) as u64), paused: None, focus });
         self.cancel(Tick::Second);
         self.dirty |= topic::TIMER;
-        if self.panel() == Some(&What::Start) {
+        if matches!(self.panel(), Some(What::Start | What::Spotlight)) {
             self.close(true);
         }
+    }
+    /// Take one off the island's card, and off the list.
+    fn take_note(&mut self, i: usize) -> Option<notify::Note> {
+        if i >= self.st.viewing.len() {
+            return None;
+        }
+        let n = self.st.viewing.remove(i);
+        self.dismiss(n.id);
+        if self.st.viewing.is_empty() {
+            self.close_island();
+        }
+        self.dirty |= topic::VIEW;
+        Some(n)
     }
     fn dismiss(&mut self, id: u32) {
         if id != 0 {
             let _ = self.to.notes.send(notify::Cmd::Remove(id));
             self.st.notes.retain(|n| n.id != id);
+            self.st.unseen.retain(|n| n.id != id);
+            self.st.viewing.retain(|n| n.id != id);
+            self.keep_notes();
         }
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
             self.st.toast = None;
@@ -730,6 +864,10 @@ impl App {
         self.after(Tick::Save, 500);
         self.cancel(Tick::Second);
         self.dirty |= topic::LISTS | topic::VIEW;
+        // The note field of a finished work is gone with its card.
+        if self.st.work.active().is_none() && self.st.island == Some(crate::state::Card::Work) {
+            self.close_island();
+        }
     }
     /// The clock moved: a break may be over, and what is shown counts on.
     pub fn work_tick(&mut self) {
@@ -760,7 +898,9 @@ impl App {
         let of = self.st.plan_at.filter(|p| *p != BOARD).map(|p| (p, self.st.plan_pick));
         let text = of.and_then(|(p, t)| self.st.plan.note(p, t));
         self.st.note_of = of.filter(|_| text.is_some());
-        let text = text.unwrap_or("").to_string();
+        // On the page of one's own notes the editor holds the picked one.
+        let memo = self.st.memo_at.filter(|_| self.st.plan_at == Some(MEMOS)).and_then(|id| self.st.memos.get(id));
+        let text = memo.map(|m| m.text.as_str()).or(text).unwrap_or("").to_string();
         self.st.drafts.insert(Field::Notes, TextBox::new(&text));
         let name = of.and_then(|(p, t)| Some(self.st.plan.project(p)?.task(t?)?.title.clone())).unwrap_or_default();
         self.st.drafts.insert(Field::Rename, TextBox::new(&name));
@@ -787,6 +927,13 @@ impl App {
     }
     /// What is typed there is kept at once.
     pub fn keep_note(&mut self) {
+        if self.st.plan_at == Some(MEMOS) {
+            let text = self.st.draft(Field::Notes).to_string();
+            if self.st.memo_at.is_some_and(|id| self.st.memos.set(id, &text, smooth_platform::util::local_now())) {
+                self.memos_changed();
+            }
+            return;
+        }
         let Some((p, t)) = self.st.note_of else { return };
         let text = self.st.draft(Field::Notes).to_string();
         if self.st.plan.set_note(p, t, &text) {
@@ -802,7 +949,68 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips => {}
+            Field::Reminder => {
+                if self.add_reminder(&text) {
+                    clear(self);
+                }
+            }
             Field::Rename => self.set_field(None),
+            Field::ApiKey => {
+                self.st.probe = Probe::Never;
+                if !text.is_empty() {
+                    if smooth_platform::secret::write(&crate::assist::key_name(&self.st.cfg.ai.url), &text) {
+                        self.st.ai_key = true;
+                        clear(self);
+                        self.set_field(None);
+                        self.say(tr("Assistant"), tr("The key is saved"));
+                    } else {
+                        self.say(tr("Assistant"), tr("Windows did not keep the key"));
+                    }
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Field::ApiUrl => {
+                self.st.probe = Probe::Never;
+                if text.is_empty() || smooth_core::ai::allowed(&text) {
+                    self.set(|c| c.ai.url = text.clone());
+                    self.st.ai_key = smooth_platform::secret::read(&crate::assist::key_name(&text)).is_some();
+                    clear(self);
+                    self.set_field(None);
+                    self.say(tr("Assistant"), tr("Saved"));
+                    self.dirty |= topic::VIEW;
+                } else {
+                    self.say(tr("Assistant"), tr("The address has to begin with https://"));
+                }
+            }
+            Field::StrongModel | Field::SimpleModel => {
+                self.st.probe = Probe::Never;
+                self.set(|c| if f == Field::StrongModel { c.ai.strong = text.clone() } else { c.ai.simple = text.clone() });
+                clear(self);
+                self.set_field(None);
+                self.say(tr("Assistant"), tr("Saved"));
+                self.dirty |= topic::VIEW;
+            }
+            Field::VaultPass | Field::VaultAgain if self.st.vault.is_none() => self.vault_enter(),
+            Field::VaultPass | Field::VaultNew | Field::VaultAgain => self.vault_rekey(),
+            Field::VaultName | Field::VaultValue => self.vault_add(),
+            Field::About => {
+                self.set(|c| c.ai.about = text.clone());
+                self.set_field(None);
+                self.say(tr("Assistant"), tr("Saved"));
+            }
+            Field::Folder => {
+                let mut dir = text.trim_matches('"').to_string();
+                if !dir.ends_with('\\') {
+                    dir.push('\\');
+                }
+                if std::path::Path::new(&dir).is_dir() {
+                    clear(self);
+                    self.tool(Tool::AddFolder(dir));
+                    self.dirty |= topic::VIEW;
+                } else {
+                    self.say(tr("Folder"), tr("There is no such folder"));
+                }
+            }
             Field::Notes => {
                 if !self.note_shorthand('\n') {
                     self.st.drafts.entry(f).or_default().insert_lines("\n");

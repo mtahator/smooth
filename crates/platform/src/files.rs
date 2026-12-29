@@ -15,18 +15,12 @@ pub fn search(query: &str, max: usize) -> Result<Vec<Hit>> {
     let Some((home, names)) = home().zip(names(query)) else { return Ok(vec![]) };
     find(&home, &names, max)
 }
-/// The same everywhere else, for those who let Windows index more than their own folders. A disk it does not index has
-/// nothing to say, and says so at once.
-pub fn elsewhere(query: &str, max: usize) -> Vec<Hit> {
-    let Some((home, names)) = home().zip(names(query)) else { return vec![] };
-    let filter = format!("{names} AND NOT System.ItemPathDisplay:~<\"{home}\\\"");
-    let mut out = vec![];
-    for disk in crate::stats::fixed() {
-        if out.len() < max {
-            out.extend(find(&format!("{disk}:\\"), &filter, max - out.len()).unwrap_or_default());
-        }
-    }
-    out
+/// Files under the user's profile with every word inside them, for those Windows reads.
+pub fn contents(query: &str, max: usize) -> Vec<Hit> {
+    let words: Vec<String> = query.split_whitespace().map(|w| w.replace(['"', '*', '(', ')', ':'], "")).filter(|w| w.chars().count() >= 3).collect();
+    let Some(home) = home().filter(|_| !words.is_empty()) else { return vec![] };
+    let filter = words.iter().map(|w| format!("System.Search.Contents:\"{w}\"")).collect::<Vec<_>>().join(" AND ");
+    find(&home, &filter, max).unwrap_or_default()
 }
 
 /// What programs keep for themselves, and shortcuts to apps, which are found as apps.

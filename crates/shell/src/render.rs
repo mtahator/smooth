@@ -5,6 +5,7 @@ use crate::ui::*;
 use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
+use smooth_core::ai::Turn;
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
@@ -91,7 +92,109 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.cfg.bar.stand(Island::Cpu, smooth_core::config::Zone::Left);
             st.cfg.bar.stand(Island::Ai, smooth_core::config::Zone::Right);
             if name == "bar-top-open" {
-                st.peek = Some(Island::Pill);
+                st.island = Some(crate::state::Card::Welcome);
+            }
+            return Some(vec![]);
+        }
+        // The resting island at the top, at each of the things it says in turn.
+        n if n.starts_with("island-turn-") => {
+            st.cfg.bar.second = true;
+            st.cfg.bar.other = vec![Island::Pill];
+            (st.code, st.track, st.timer) = (None, None, None);
+            st.turn = n.trim_start_matches("island-turn-").parse().unwrap_or(0);
+            for e in &mut st.events {
+                (e.start, e.end) = (e.start + 7200, e.end + 7200);
+            }
+            st.agents = None;
+            return Some(vec![]);
+        }
+        // Notifications that wait: alone, beside a timer, and opened.
+        "island-note" | "island-note-drop" | "island-notes" => {
+            st.cfg.bar.second = true;
+            st.cfg.bar.other = vec![Island::Pill];
+            (st.code, st.track, st.agents) = (None, None, None);
+            st.events.clear();
+            let list = st.notes.clone();
+            if name == "island-notes" {
+                st.viewing = list;
+                st.island = Some(crate::state::Card::Notes);
+            } else {
+                st.unseen = list;
+            }
+            if name == "island-note-drop" {
+                st.timer = Some(crate::state::Timer { total: 1500, ends: std::time::Instant::now() + std::time::Duration::from_secs(1122), paused: None, focus: false });
+                st.split = smooth_motion::Animated::new(1.0);
+            }
+            return Some(vec![]);
+        }
+        "island-media" | "island-media-open" | "island-toast" => {
+            st.cfg.bar.second = true;
+            st.cfg.bar.other = vec![Island::Pill];
+            st.code = None;
+            if name == "island-toast" {
+                let soon = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender });
+            }
+            if name == "island-media-open" {
+                st.island = Some(crate::state::Card::Player);
+            }
+            return Some(vec![]);
+        }
+        "island-drops" | "island-drops-mid" | "island-drops-thread" | "island-drops-open" | "drops-merged" | "drops-note" | "drops-pull" | "drops-paused" | "drops-clip" => {
+            st.cfg.bar.second = true;
+            st.cfg.bar.other = vec![Island::Pill];
+            st.code = None;
+            st.timer = Some(crate::state::Timer { total: 1500, ends: std::time::Instant::now() + std::time::Duration::from_secs(1122), paused: None, focus: false });
+            st.split.set(match name {
+                "island-drops-mid" => 0.55,
+                "island-drops-thread" => 0.75,
+                "island-drops-open" | "drops-merged" | "drops-note" | "drops-pull" | "drops-paused" | "drops-clip" => 1.0,
+                _ => 0.0,
+            });
+            st.cfg.bar.island_merged = name == "drops-merged";
+            if name == "drops-paused" {
+                // Paused music with a work under way.
+                st.timer = None;
+                st.events.clear();
+                st.work.start("Design review", st.now_secs() - 754);
+                if let Some(t) = &mut st.track {
+                    t.playing = false;
+                }
+            }
+            if name == "drops-clip" {
+                st.stash.push(smooth_core::stash::StashKind::Text("Send the sizes to the team".into()), st.now_secs(), None);
+                st.copied = st.stash.items.first().map(|i| (i.id, std::time::Instant::now() + crate::state::COPY_STAYS));
+            }
+            if name == "drops-pull" {
+                let at = smooth_motion::Animated::new;
+                st.pull = Some(crate::state::Pull { index: 2, dx: at(36.0), dy: at(14.0) });
+            }
+            if name == "drops-note" {
+                st.cfg.bar.top_island = smooth_core::config::Stay::Pinned;
+                st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: std::time::Instant::now() + std::time::Duration::from_secs(600), to: To::Sender });
+            }
+            return Some(vec![]);
+        }
+        "card-work" | "card-timer" | "card-event" | "card-keys" => {
+            st.cfg.bar.second = true;
+            st.cfg.bar.other = vec![Island::Pill];
+            (st.code, st.track) = (None, None);
+            (st.lang, st.caps) = ("FA".into(), true);
+            if name == "card-keys" {
+                (st.keys_until, st.keys_caps) = (Some(std::time::Instant::now() + std::time::Duration::from_secs(600)), false);
+                st.cfg.bar.other = vec![Island::Pill, Island::Status];
+            }
+            st.island = (name != "card-keys").then(|| match name {
+                "card-work" => crate::state::Card::Work,
+                "card-timer" => crate::state::Card::Timer,
+                _ => crate::state::Card::Event,
+            });
+            if name == "card-work" {
+                st.work.start("Design review #smooth", st.now_secs() - 754);
+                st.work.note("Send the sizes to the team", st.now_secs() - 60);
+            }
+            if name == "card-timer" {
+                st.timer = Some(crate::state::Timer { total: 1500, ends: std::time::Instant::now() + std::time::Duration::from_secs(1122), paused: None, focus: true });
             }
             return Some(vec![]);
         }
@@ -127,6 +230,66 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.field = Some(Field::Search);
             st.results = crate::search::results(st, "no");
             What::Start
+        }
+        "spotlight" | "spotlight-empty" | "spotlight-graph" | "spotlight-money" | "spotlight-help" | "spotlight-attach" | "spotlight-answer" | "spotlight-draft" | "spotlight-do" => {
+            let q = match name {
+                "spotlight" => "/np Coursework - essay and slides > 3 weeks",
+                "spotlight-graph" => "y = a sin(x) + b",
+                "spotlight-money" => "100 usd to eur",
+                "spotlight-help" => "/",
+                "spotlight-attach" => "/np Shop #baz",
+                _ => "",
+            };
+            st.drafts.insert(Field::Search, TextBox::new(q));
+            st.field = Some(Field::Search);
+            st.index = std::sync::Arc::new(["bazar.pdf", "bazar plan.docx"].map(|n| smooth_platform::folders::entry(&std::path::Path::new(r"D:\Papers").join(n))).to_vec());
+            st.rates = Some(Rates { map: [("USD".to_string(), 1.0), ("EUR".to_string(), 0.9)].into(), at: Instant::now() });
+            st.results = crate::search::results(st, q);
+            if name == "spotlight-do" {
+                let mut chat = crate::assist::Chat { planning: true, acting: true, ..Default::default() };
+                chat.turns.push(Turn { mine: true, text: "Call Sam tomorrow at five, buy a cable for the essay and give me 25 minutes of study".into() });
+                chat.draft = smooth_core::ai::draft(r#"{"questions":[],"commands":["/r Call Sam > tomorrow 5pm","/nt Buy a cable - the short one > friday ^Essay","/t Study > 25m"]}"#);
+                st.chat = Some(chat);
+            }
+            if name == "spotlight-answer" || name == "spotlight-draft" {
+                let planning = name == "spotlight-draft";
+                let mut chat = crate::assist::Chat { planning, ..Default::default() };
+                chat.turns.push(Turn { mine: true, text: if planning { "A small web shop for handmade cups, open in a month".into() } else { "What is a gantt chart?".into() } });
+                if planning {
+                    chat.draft = smooth_core::ai::draft(r#"{"questions":["Do you already have photos of the cups?"],"name":"Cup shop","due":"2027-01-31","phases":[{"title":"Prepare","steps":[{"title":"Photograph the cups","days":3,"after":[]},{"title":"Write the descriptions","days":2,"after":["Photograph the cups"]}]},{"title":"Open","steps":[{"title":"Set up the shop","days":5,"after":["Write the descriptions"]},{"title":"Test an order","days":1,"after":["Set up the shop"]}]}]}"#);
+                } else {
+                    chat.turns.push(Turn { mine: false, text: "A gantt chart shows the steps of a project as bars on a line of time, so that you see what runs when, what overlaps and what has to wait for something else.".into() });
+                    chat.turns.push(Turn { mine: true, text: "یک مثال کوتاه بزن".into() });
+                    chat.turns.push(Turn { mine: false, text: "برای افتتاح یک فروشگاه: اول عکس‌برداری (۳ روز)، بعد نوشتن توضیحات (۲ روز) و در آخر راه‌اندازی سایت (۵ روز).".into() });
+                }
+                st.chat = Some(chat);
+            }
+            st.selected = 0;
+            What::Spotlight
+        }
+        "vault-setup" | "vault-locked" => {
+            st.vault_there = name == "vault-locked";
+            What::Vault
+        }
+        "vault" | "vault-change" => {
+            let key = smooth_platform::vault::create("sample only").expect("a key");
+            let item = |name: &str| smooth_core::vault::Item { name: name.into(), text: "sample".into() };
+            st.vault = Some(Vault { key, items: ["OpenAI API key", "Home Wi-Fi", "Server notes"].map(item).to_vec(), shown: None, sure: None, changing: name == "vault-change" });
+            What::Vault
+        }
+        "reminders" | "memos" => {
+            let now = smooth_platform::util::local_now();
+            for t in ["call Sam tomorrow 5pm", "water the plants every day 9:00", "send the invoice in 2 days"] {
+                st.reminders.add(smooth_core::remind::wish(t, now).unwrap());
+            }
+            st.memos.add("Ideas for the shop\nBlue glaze, and a card in every box.", now - 90000);
+            st.memo_at = Some(st.memos.add("Shopping\n- [ ] milk\n- [x] coffee", now));
+            st.plan_at = Some(if name == "memos" { MEMOS } else { REMINDERS });
+            if name == "memos" {
+                let text = st.memos.get(st.memo_at.unwrap()).unwrap().text.clone();
+                st.drafts.insert(Field::Notes, TextBox::new(&text));
+            }
+            What::Plan
         }
         "code" => What::Code,
         "update" | "updating" | "updated" | "stuck" => {
@@ -321,6 +484,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
                     "volume" => st.volume_until = Some(soon),
+                    "brightness" => (st.brightness, st.brightness_until) = (Some(0.7), Some(soon)),
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
                     _ => {}
                 }
@@ -496,7 +660,7 @@ fn glass(p: &mut Painter, pal: &Palette, r: Rect, radius: f32) {
         p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if pal.dark { 0.018 } else { 0.007 }));
     }
     p.fill_gradient(r, radius, &pal.sheen(), false);
-    p.stroke(r, radius, 1.0, pal.rim);
+    p.stroke(r, radius, 1.0, pal.rim.alpha(pal.rim.a * 0.55));
 }
 
 /// One view the way the compositor would show it.
@@ -574,7 +738,9 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
-                    glass(p, &st.pal_of(&what), r, views::radius(&what, r.h));
+                    if !(what == What::Island(Island::Pill) && views::drops::on(st)) {
+                        glass(p, &st.pal_of(&what), r, views::radius(&what, r.h));
+                    }
                     view(p, st, ctx, &what, r);
                 }
             }

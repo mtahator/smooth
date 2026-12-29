@@ -64,6 +64,26 @@ pub fn local_now() -> i64 {
     to_local(now())
 }
 
+/// The time on the clocks of a time zone, named as Windows names it, in seconds as `local_now`.
+pub fn zone_time(zone: &str) -> Option<i64> {
+    use windows::Win32::System::Time::*;
+    for i in 0.. {
+        let mut z = DYNAMIC_TIME_ZONE_INFORMATION::default();
+        if unsafe { EnumDynamicTimeZoneInformation(i, &mut z) } != 0 {
+            break;
+        }
+        let end = z.TimeZoneKeyName.iter().position(|c| *c == 0).unwrap_or(z.TimeZoneKeyName.len());
+        if String::from_utf16_lossy(&z.TimeZoneKeyName[..end]) == zone {
+            let utc = unsafe { windows::Win32::System::SystemInformation::GetSystemTime() };
+            let mut t = windows::Win32::Foundation::SYSTEMTIME::default();
+            unsafe { SystemTimeToTzSpecificLocalTimeEx(Some(&z), &utc, &mut t) }.ok()?;
+            let day = smooth_core::date::Date { y: t.wYear as _, m: t.wMonth as _, d: t.wDay as _ };
+            return Some(day.at(t.wHour as i64 * 60 + t.wMinute as i64));
+        }
+    }
+    None
+}
+
 pub fn reg_u32(root: HKEY, path: &str, name: &str) -> Option<u32> {
     let (mut v, mut n) = (0u32, 4u32);
     unsafe { RegGetValueW(root, &HSTRING::from(path), &HSTRING::from(name), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)) }.is_ok().then_some(v)
@@ -368,6 +388,13 @@ pub fn give_back() {
     let how = HEAP_OPTIMIZE_RESOURCES_INFORMATION { Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, Flags: 0 };
     unsafe {
         let _ = HeapSetInformation(None, HeapOptimizeResources, Some(&how as *const _ as _), size_of_val(&how));
+    }
+}
+
+/// The short sound of something to be noticed.
+pub fn chime() {
+    unsafe {
+        let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(windows::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK);
     }
 }
 

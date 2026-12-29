@@ -259,6 +259,62 @@ impl<'a> Painter<'a> {
             Some(g)
         }
     }
+    /// The mark of Caps Lock, an arrow up over a line, filling `r`; made for about 11 by 13.
+    pub fn caps(&self, r: Rect, col: Color) {
+        let at = |x: f32, y: f32| v2(r.x + x / 11.0 * r.w, r.y + y / 13.0 * r.h);
+        let g = self.path(|s| unsafe {
+            // Head and shaft in one piece, with the line under it on its own.
+            s.BeginFigure(at(5.5, 0.4), D2D1_FIGURE_BEGIN_FILLED);
+            for (x, y) in [(10.6, 5.6), (7.9, 5.6), (7.9, 9.2), (3.1, 9.2), (3.1, 5.6), (0.4, 5.6)] {
+                s.AddLine(at(x, y));
+            }
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+            s.BeginFigure(at(3.1, 11.0), D2D1_FIGURE_BEGIN_FILLED);
+            for (x, y) in [(7.9, 11.0), (7.9, 12.8), (3.1, 12.8)] {
+                s.AddLine(at(x, y));
+            }
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.FillGeometry(&g, &b, None) }
+        }
+    }
+    /// Open lines with round ends and joints.
+    pub fn polylines(&self, lines: &[Vec<(f32, f32)>], col: Color, width: f32) {
+        let g = self.path(|s| unsafe {
+            for line in lines {
+                let Some(first) = line.first() else { continue };
+                s.BeginFigure(v2(first.0, first.1), D2D1_FIGURE_BEGIN_HOLLOW);
+                for p in &line[1..] {
+                    s.AddLine(v2(p.0, p.1));
+                }
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+            }
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+        }
+    }
+    /// Closed outlines filled as one piece, or drawn round when `width` is given.
+    pub fn outlines(&self, lines: &[Vec<(f32, f32)>], col: Color, width: Option<f32>) {
+        let g = self.path(|s| unsafe {
+            s.SetFillMode(D2D1_FILL_MODE_WINDING);
+            for line in lines {
+                let Some(first) = line.first() else { continue };
+                s.BeginFigure(v2(first.0, first.1), D2D1_FIGURE_BEGIN_FILLED);
+                for p in &line[1..] {
+                    s.AddLine(v2(p.0, p.1));
+                }
+                s.EndFigure(D2D1_FIGURE_END_CLOSED);
+            }
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            match width {
+                Some(width) => unsafe { self.dc.DrawGeometry(&g, &b, width, None) },
+                None => unsafe { self.dc.FillGeometry(&g, &b, None) },
+            }
+        }
+    }
     /// An arc from twelve o'clock, clockwise; `from` and `to` in 0..=1.
     #[allow(clippy::too_many_arguments)]
     pub fn arc(&self, x: f32, y: f32, radius: f32, width: f32, from: f32, to: f32, col: Color) {
@@ -343,6 +399,10 @@ impl<'a> Painter<'a> {
             let utf: Vec<u16> = s.encode_utf16().collect();
             let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
+            // Lines of Persian or Arabic are read, and so set, from the right.
+            if t.wrap && s.chars().find(|c| c.is_alphabetic()).is_some_and(|c| ('\u{0590}'..='\u{08FF}').contains(&c)) {
+                let _ = l.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+            }
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }

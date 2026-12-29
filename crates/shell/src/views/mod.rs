@@ -2,12 +2,16 @@
 pub mod bar;
 pub mod clips;
 pub mod clock;
+pub mod drops;
 pub mod home;
+pub mod keep;
+pub mod locked;
 pub mod menu;
 pub mod gantt;
 pub mod plan;
 pub mod quick;
 pub mod settings;
+pub mod spotlight;
 pub mod start;
 pub mod switcher;
 pub mod update;
@@ -59,6 +63,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Clock => tr("Calendar").into(),
         What::Plan => tr("Projects").into(),
         What::Start => tr("Start").into(),
+        What::Spotlight => tr("Search").into(),
         What::Code => tr("Login code").into(),
         What::Clips => tr("Clipboard").into(),
         What::Shot => tr("Screenshot").into(),
@@ -68,6 +73,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Windows(id) => st.app_name(id),
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
         What::Settings(_) => tr("Settings").into(),
+        What::Vault => tr("Locked folder").into(),
         What::Welcome(_) => smooth_core::APP.into(),
         What::Switcher => tr("Switch windows").into(),
         What::Menu(Menu::Uninstall(id)) => menu::question(st, id),
@@ -100,7 +106,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Widget(_) => VIEW,
         What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
-        What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
+        What::Start | What::Spotlight => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
         What::Shot => PILL | LISTS | ICONS | VIEW,
@@ -113,7 +119,7 @@ pub fn topics(w: &What) -> u32 {
         What::Carried(_) => APPS | ICONS,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
-        What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
+        What::Settings(_) | What::Vault | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE,
     }
 }
 
@@ -148,11 +154,15 @@ pub fn change(old: &Key, new: &Key) -> Change {
 pub fn key(st: &State, w: &What) -> Key {
     use smooth_core::config::Island as I;
     let (shell, content) = match w {
+        What::Island(I::Pill) if bar::opened(st) => (format!("card{:?}", st.island), String::new()),
+        What::Island(I::Pill) if drops::on(st) => ("drops".into(), String::new()),
         What::Island(I::Pill) => (
             match st.pill() {
                 Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
                 Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
+                // Each thing the island says in turn fades into the next.
+                Pill::Idle => format!("Idle{}", st.turn),
                 p => format!("{p:?}"),
             },
             String::new(),
@@ -163,6 +173,11 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
+        What::Spotlight => {
+            let q = st.draft(Field::Search).trim();
+            let kind = if q.is_empty() { 0 } else if smooth_core::graph::parse(q).is_some() { 2 } else { 1 };
+            (format!("spotlight{kind}{}", st.chat.is_some()), st.chat.as_ref().map_or(String::new(), |c| c.turns.len().to_string()))
+        }
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
         w => (format!("{w:?}"), String::new()),
@@ -176,6 +191,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home => home::size(st, ctx),
         What::Start => start::size(st, ctx),
+        What::Spotlight => spotlight::size(st, ctx),
         What::Code => bar::CODE_SIZE,
         What::Clock => clock::size(st, ctx),
         What::Plan => plan::size(st, ctx),
@@ -189,6 +205,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Menu(m) => menu::size(st, sh, ctx, m),
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
+        What::Vault => (locked::W, settings::H),
         What::Welcome(_) => welcome::SIZE,
     }
 }
@@ -205,9 +222,13 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 /// Corner radius of the glass.
 pub fn radius(w: &What, h: f32) -> f32 {
     match w {
+        // Opened islands and notifications have the large corners of a phone's island.
+        What::Island(_) if h > 60.0 => 30.0,
         What::Island(_) => (h / 2.0).min(24.0),
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
+        // A window of its own, whose corners the system rounds.
+        What::Settings(_) | What::Vault => 8.0,
         What::Tip(_) => 11.0,
         What::Widget(_) | What::Weather | What::Windows(_) | What::Clock | What::Plan => 24.0,
         _ => 28.0,
@@ -219,6 +240,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Island(i) => bar::draw(ui, *i),
         What::Home => home::draw(ui),
         What::Start => start::draw(ui),
+        What::Spotlight => spotlight::draw(ui),
         What::Code => bar::code(ui),
         What::Clock => clock::draw(ui),
         What::Plan => plan::draw(ui),
@@ -238,6 +260,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             ui.center(t, a.inset(6.0, 0.0), 12.5, 400, ui.c.text)
         }
         What::Settings(p) => settings::draw(ui, *p),
+        What::Vault => locked::window(ui),
         What::Welcome(n) => welcome::draw(ui, *n),
     }
 }
@@ -249,9 +272,11 @@ pub fn body(ui: &mut Ui, w: &What) {
         What::Clock => clock::body(ui),
         What::Plan => plan::body(ui),
         What::Start => start::body(ui),
+        What::Spotlight => spotlight::body(ui),
         What::Clips => clips::body(ui),
         What::Quick(q) => quick::body(ui, *q),
         What::Settings(p) => settings::body(ui, *p),
+        What::Vault => locked::rows(ui),
         What::Update => update::body(ui),
         What::Widget(_) | What::Weather | What::Windows(_) => widgets::body(ui, w),
         _ => {}

@@ -3,7 +3,7 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{Island, View};
+use smooth_core::config::{Island, Stay, View};
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
@@ -102,6 +102,21 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             ]);
             v
         }
+        Menu::Live => {
+            let now = st.cfg.bar.top_island;
+            let mut v = vec![Some(Item { glyph: QUESTION, label: tr("The island at the top").into(), act: Act::None, bad: false }), None];
+            for (stay, glyph, label) in [(Stay::Pinned, g::PIN, "Keep on screen"), (Stay::Busy, g::TIMER, "Show while something runs"), (Stay::Hidden, g::HIDE, "Only when pointed at")] {
+                let act = Act::Set(std::rc::Rc::new(move |c| c.bar.top_island = stay));
+                v.push(i(if now == stay { g::CHECK } else { glyph }, tr(label), act));
+            }
+            let one = st.cfg.bar.island_merged;
+            let merge = Act::Set(std::rc::Rc::new(move |c| c.bar.island_merged = !one));
+            v.extend([None, i(if one { g::CHECK } else { g::MORE }, tr("All in one bar"), merge)]);
+            let quiet = st.cfg.alerts.do_not_disturb;
+            v.push(i(if quiet { g::CHECK } else { g::MOON }, tr("Do not disturb"), Act::Set(std::rc::Rc::new(move |c| c.alerts.do_not_disturb = !quiet))));
+            v.extend([None, i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::Bar)))]);
+            v
+        }
         Menu::Module(m) => {
             let m = *m;
             let mut v = vec![Some(Item { glyph: QUESTION, label: super::settings::island_name(m).into(), act: Act::None, bad: false }), None];
@@ -134,7 +149,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             for (m, label) in [(30, tr("For 30 minutes")), (60, tr("For 1 hour")), (120, tr("For 2 hours")), (240, tr("For 4 hours"))] {
                 v.push(i(g::TIMER, label, Act::Awake(Some(m))));
             }
-            v.extend([None, i(mark(screen, g::SCREEN), tr("Keep the screen on"), Act::Set(std::rc::Rc::new(move |c| c.general.awake_screen = !screen)))]);
+            v.push(None);
+            v.push(i(g::SCREEN, tr("Black screen, keep working"), Act::Blackout));
+            v.extend([i(mark(screen, g::SCREEN), tr("Keep the screen on"), Act::Set(std::rc::Rc::new(move |c| c.general.awake_screen = !screen)))]);
             v.push(None);
             v.extend(views(st, Island::Awake));
             v

@@ -1,6 +1,7 @@
 //! The calculator inside search: `2*(3+4)`, `sqrt(2)`, `15% of 80`.
 
 pub fn eval(src: &str) -> Option<f64> {
+    let src = crate::persian::digits(src).replace("درصد از", "% of").replace("% از", "% of").replace("درصد", "% of");
     let s = src.trim().trim_end_matches('=').replace(',', ".").replace('×', "*").replace('÷', "/").replace(" of ", "*").replace(" z ", "*");
     if !s.chars().any(|c| c.is_ascii_digit()) && !s.contains("pi") {
         return None;
@@ -46,14 +47,19 @@ impl P {
         }
         let mut v = self.product()?;
         loop {
-            if self.eat('+') {
-                v += self.product()?
+            let sign = if self.eat('+') {
+                1.0
             } else if self.eat('-') {
-                v -= self.product()?
+                -1.0
             } else {
                 self.depth -= 1;
                 return Some(v);
-            }
+            };
+            let from = self.i;
+            let x = self.product()?;
+            // "80 + 15%" is fifteen percent more than eighty.
+            let share = self.c[from..self.i].split_last().is_some_and(|(last, n)| *last == '%' && n.iter().all(|c| c.is_ascii_digit() || *c == '.'));
+            v += sign * if share { v * x } else { x };
         }
     }
     fn product(&mut self) -> Option<f64> {
@@ -158,5 +164,7 @@ mod tests {
         ok("2^3^2", "512");
         ok("1-0.9-0.1", "0");
         ok("-sin(pi)", "0");
+        ok("80+15%", "92");
+        ok("۲۰ درصد ۵۰", "10");
     }
 }

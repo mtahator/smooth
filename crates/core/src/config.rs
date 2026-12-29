@@ -18,7 +18,7 @@ macro_rules! choice {
 choice!(Edge { Bottom, Top });
 choice!(
     /// What a shortcut of one's own calls up.
-    Run { Start, Clips, Quick, Home, Clock, Weather, Plan, Work, WorkPause, WorkFinish, Awake, Screenshot, Settings }
+    Run { Start, Clips, Quick, Home, Clock, Weather, Plan, Work, WorkPause, WorkFinish, Awake, Screenshot, Settings, Spotlight, Reminders, Notes, Blackout }
 );
 
 /// Keys held together: the modifiers as bits (Ctrl 1, Alt 2, Shift 4, Win 8) and the key itself.
@@ -178,6 +178,16 @@ impl Island {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Stay {
+    /// While a timer or a work runs.
+    #[default]
+    Busy,
+    Pinned,
+    /// Only when pointed at.
+    Hidden,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -239,6 +249,8 @@ pub struct Look {
     pub glass: Glass,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
+    /// How strongly what is behind the glass is blurred, 0–1.
+    pub blur: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
     /// A colour for the glass itself, and how much lighter (to 1) or darker (to -1) it is.
@@ -260,6 +272,12 @@ pub struct Look {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bar {
+    /// When the island at the top stands there by itself.
+    pub top_island: Stay,
+    /// What goes on at the top shares one bar instead of a drop each.
+    pub island_merged: bool,
+    /// The order of what goes on at the top, as moved by hand.
+    pub island_order: Vec<String>,
     pub edge: Edge,
     /// Extra room between the bar and the edge of the screen.
     pub gap: f32,
@@ -304,6 +322,9 @@ pub struct Bar {
     /// A file that says nothing about it is from before; a bar made now already has the island.
     #[serde(default)]
     pub todo_added: bool,
+    /// The search bar by itself has been given its shortcut, once.
+    #[serde(default)]
+    pub spotlight_added: bool,
     /// The status island has been taken apart into islands of its own, joined together.
     #[serde(default)]
     pub modular: bool,
@@ -461,6 +482,19 @@ impl Bar {
         self.order.splice(at..at, from);
         true
     }
+    /// Join `who` into `onto`, to sit right after its member `after`.
+    pub fn join_after(&mut self, who: Island, onto: Island, after: Island) -> bool {
+        let from = self.group_of(who);
+        if !self.join(who, onto) {
+            return false;
+        }
+        if !from.contains(&after) && self.group_of(onto).contains(&after) {
+            self.order.retain(|i| !from.contains(i));
+            let at = self.order.iter().position(|i| *i == after).map_or(self.order.len(), |p| p + 1);
+            self.order.splice(at..at, from);
+        }
+        true
+    }
     /// Take one out of the island it shares; it stands right after it.
     pub fn tear(&mut self, who: Island) -> bool {
         let group = self.group_of(who);
@@ -530,6 +564,8 @@ pub struct SearchCfg {
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
+    /// Folders whose files are listed by their names, for attaching and finding.
+    pub folders: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -580,6 +616,15 @@ pub struct Ai {
     pub accounts: BTreeMap<String, Seat>,
     /// The order of the accounts, as arranged; in the panel and in the rings, from the outside in.
     pub order: Vec<String>,
+    /// Questions go to the small, fast model instead of the large one.
+    pub quick: bool,
+    /// The address of the service; Anthropic's when left empty.
+    pub url: String,
+    /// The model for hard work and the one for simple questions, by the names the service gives them.
+    pub strong: String,
+    pub simple: String,
+    /// What the assistant is told about the user.
+    pub about: String,
 }
 
 impl Default for General {
@@ -621,6 +666,7 @@ impl Default for Look {
             shadow: 1.0,
             shadow_size: 34.0,
             shadow_drop: 6.0,
+            blur: 0.5,
         }
     }
 }
@@ -656,11 +702,15 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             todo_added: true,
+            spotlight_added: false,
             modular: true,
             open: vec![],
             shut: vec![],
             auto: vec![],
             tray_pins: vec![],
+            top_island: Stay::Busy,
+            island_merged: false,
+            island_order: vec![],
         }
     }
 }
@@ -676,7 +726,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, folders: vec![] }
     }
 }
 impl Default for Alerts {
@@ -697,7 +747,7 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, codex: true, claude: false, antigravity: false, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new(), order: vec![] }
+        Self { t3: true, codex: true, claude: false, antigravity: false, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new(), order: vec![], quick: false, url: String::new(), strong: String::new(), simple: String::new(), about: String::new() }
     }
 }
 impl Ai {
@@ -757,6 +807,11 @@ impl Config {
             let after = self.bar.order.iter().position(|i| *i == Island::Apps);
             self.bar.order.insert(after.map_or(self.bar.order.len(), |i| i + 1), Island::Todo);
         }
+        // Alt+Space, unless it or the search has already been given something else.
+        let keys = Chord { mods: 2, vk: 0x20 };
+        if !std::mem::replace(&mut self.bar.spotlight_added, true) && self.hotkey(Run::Spotlight).is_none() && !self.hotkeys.iter().any(|h| h.keys == keys) {
+            self.set_hotkey(Run::Spotlight, Some(keys));
+        }
         if !std::mem::replace(&mut self.bar.modular, true) {
             self.bar.take_apart();
         }
@@ -774,6 +829,7 @@ impl Config {
         self.look.shadow = within(self.look.shadow, 0.0, 2.0, 1.0);
         self.look.shadow_size = within(self.look.shadow_size, 8.0, 64.0, 34.0);
         self.look.shadow_drop = within(self.look.shadow_drop, 0.0, 24.0, 6.0);
+        self.look.blur = within(self.look.blur, 0.0, 1.0, 0.5);
         self.bar.gap = within(self.bar.gap, 0.0, 120.0, 0.0);
         self.bar.side_gap = within(self.bar.side_gap, 0.0, 200.0, 0.0);
         self.bar.top_gap = within(self.bar.top_gap, 0.0, 120.0, 0.0);
@@ -833,11 +889,17 @@ impl Config {
         // A bar written back without this would get the island again.
         c.bar.todo_added = true;
         c.bar.modular = true;
+        c.bar.spotlight_added = true;
         c.repair();
         Ok(c)
     }
     pub fn load(path: &Path) -> Config {
-        let Some(t) = crate::store::read(path) else { return Config::default() };
+        let Some(t) = crate::store::read(path) else {
+            // A new one gets what an old one is given once.
+            let mut new = Config::default();
+            new.repair();
+            return new;
+        };
         if t.parse::<toml::Table>().is_err() {
             // A slip made by hand would otherwise be lost for good with the next change.
             let _ = std::fs::copy(path, path.with_extension("broken.toml"));
@@ -853,7 +915,7 @@ impl Config {
 /// What `exposed` shows, by section.
 const EXPOSED: &[(&str, &[&str])] = &[
     ("general", &["language", "size", "clock", "week_starts_monday"]),
-    ("look", &["theme", "glass", "tint", "accent", "glass_color", "shade", "shadow", "shadow_size", "shadow_drop", "style", "speed", "marquee", "album_colour"]),
+    ("look", &["theme", "glass", "tint", "blur", "accent", "glass_color", "shade", "shadow", "shadow_size", "shadow_drop", "style", "speed", "marquee", "album_colour"]),
     ("bar", &["edge", "gap", "side_gap", "top_gap", "black_top", "hide", "reserve_space", "all_screens", "order", "joined", "second", "other", "left", "right", "status", "compact"]),
 ];
 
@@ -928,6 +990,7 @@ mod tests {
     #[test]
     fn round_trip() {
         let mut c = Config::default();
+        c.repair();
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
         c.weather.town = Some(Town { name: "Łódź".into(), region: "PL".into(), lat: 51.7, lon: 19.4 });
         c.bar.pins = Some(vec!["a".into()]);

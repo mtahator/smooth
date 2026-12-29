@@ -206,6 +206,28 @@ fn put(format: u32, data: &[u8]) -> bool {
         SetClipboardData(format, Some(HANDLE(g.0))).is_ok()
     }
 }
+/// Text that no history is to keep: ours, Windows' own or the cloud's.
+pub fn write_secret(owner: isize, text: &str) -> bool {
+    unsafe {
+        let Some(_open) = Open::new(owner) else { return false };
+        let _ = EmptyClipboard();
+        // The marks first: without them the text is not put there at all.
+        let marked = [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")].iter().all(|n| put(RegisterClipboardFormatW(*n), &0u32.to_le_bytes()));
+        marked && put(CF_UNICODETEXT.0 as u32, &text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<_>>())
+    }
+}
+
+/// Empty the clipboard if this text is still what it holds.
+pub fn forget(owner: isize, text: &str) {
+    unsafe {
+        let Some(_open) = Open::new(owner) else { return };
+        let held = GetClipboardData(CF_UNICODETEXT.0 as u32).ok().and_then(|h| text_in(HGLOBAL(h.0)));
+        if held.as_deref() == Some(text) {
+            let _ = EmptyClipboard();
+        }
+    }
+}
+
 pub fn write(owner: isize, c: &Clip) -> bool {
     unsafe {
         let Some(_open) = Open::new(owner) else { return false };

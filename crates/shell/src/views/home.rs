@@ -114,7 +114,7 @@ pub fn draw(ui: &mut Ui) {
             match on {
                 Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
                 Tab::Todo => ui.empty(list, g::TODO, tr("All done"), tr("Write down what you must not forget")),
-                Tab::Notes if st.notes_denied => {
+                Tab::Notes if st.notes_denied && st.notes.is_empty() => {
                     ui.empty(rect(list.x, list.y, list.w, list.h - 40.0), g::BELL, tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"));
                     let b = rect(list.cx() - 80.0, list.bottom() - 44.0, 160.0, 32.0);
                     ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
@@ -236,7 +236,7 @@ fn rows(st: &State, t: Tab) -> usize {
     match t {
         Tab::Stash => st.stash.items.len(),
         Tab::Todo => st.todos.len() + st.ready().len() + st.note_checks().len(),
-        Tab::Notes => st.notes.len(),
+        Tab::Notes => crate::history::rows(&st.notes, &st.unfolded).len(),
     }
 }
 fn row_height(t: Tab) -> f32 {
@@ -337,18 +337,32 @@ pub fn body(ui: &mut Ui) {
             }
         }
         Tab::Notes => {
-            for n in &st.notes {
+            for row in crate::history::rows(&st.notes, &st.unfolded) {
+                let n = &st.notes[row.at];
+                let app = crate::history::key(n).to_string();
+                let muted = st.cfg.alerts.muted.contains(&n.aumid);
                 let mut r = a.cut_top(h);
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-                ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, Act::NoteOpen(n.id));
+                let click = if row.under > 0 { Act::NoteFold(app.clone()) } else { Act::NoteOpen(n.id) };
+                ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, click);
                 r.cut_left(8.0);
                 ui.sender(n, r.cut_left(34.0).center(32.0, 32.0));
                 r.cut_left(10.0);
-                ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
+                let drop = if row.under > 0 { Act::NoteDropApp(app.clone()) } else { Act::NoteDismiss(n.id) };
+                ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), drop);
+                if !n.aumid.is_empty() {
+                    let label = if muted { tr("Unmute") } else { tr("Mute this app") };
+                    ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), if muted { g::SILENT } else { g::BELL }, label, Act::NoteMute(n.aumid.clone()));
+                }
                 ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
-                ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0, 600, c.text);
+                let title = if row.under > 0 { format!("+{}  ·  {}", row.under, n.title) } else { n.title.clone() };
+                ui.text(&title, rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0, 600, c.text);
                 let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
-                ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+                let less = if row.fold { 80.0 } else { 0.0 };
+                ui.p.text(&body, rect(r.x, r.y + 25.0, r.w - less, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+                if row.fold {
+                    ui.button(rect(r.right() - 76.0, r.y + 30.0, 74.0, 22.0), None, tr("Show less"), Kind::Quiet, Act::NoteFold(app));
+                }
             }
             ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
         }

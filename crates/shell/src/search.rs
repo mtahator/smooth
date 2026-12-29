@@ -3,7 +3,7 @@ use crate::state::*;
 use crate::ui::g;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
-use smooth_core::{calc, quickadd, search};
+use smooth_core::{calc, search};
 
 /// Pages of Windows settings people look for, with words they might type.
 const PAGES: &[(&str, &str, char)] = &[
@@ -96,6 +96,15 @@ pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
 
 /// Everything that can be answered at once. Files arrive later, from `file_hit`.
 pub fn results(st: &State, query: &str) -> Vec<Hit> {
+    // After a `#` only files are offered.
+    if let Some((_, f)) = crate::answers::attaching(query).filter(|_| crate::answers::offering(st, query)) {
+        let mut v = crate::answers::files_for(st, f);
+        sort(&mut v);
+        // Always among the rows that are seen: first when nothing is named yet, last of them otherwise.
+        let at = if f.trim().is_empty() { 0 } else { v.len().min(crate::views::start::ROWS - 1) };
+        v.insert(at, hit(tr("Browse…"), tr("Choose in File Explorer"), IconRef::Glyph(g::FOLDER), tr("Attach"), Act::Tool(Tool::Browse), 0));
+        return v;
+    }
     let q = query.trim();
     if q.is_empty() {
         return vec![];
@@ -106,11 +115,6 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         v.push(hit(&s, q, IconRef::Glyph(g::CALC), tr("Result"), Act::Copy(s.replace(' ', "")), 1000));
     }
     let words: Vec<&str> = q.split_whitespace().collect();
-    if words.len() > 1 && ["timer", "minutnik"].contains(&words[0].to_lowercase().as_str()) {
-        if let Some(s) = quickadd::duration(&words[1..].join(" ")) {
-            v.push(hit(&format!("{} {}", tr("Timer"), smooth_core::date::exact(s)), "", IconRef::Glyph(g::TIMER), tr("Command"), Act::Timer(s), 990));
-        }
-    }
     if let Some((name, url)) = search::shortcut(q) {
         v.push(hit(&format!("{}: {}", name, words[1..].join(" ")), "", IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(url), 950));
     }
@@ -121,7 +125,13 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(app_hit(st, &a.id, s + known));
         }
     }
-    let commands: [(&'static str, char, Act); 13] = [
+    let quiet = !st.cfg.alerts.do_not_disturb;
+    let commands: [(&'static str, char, Act); 18] = [
+        ("Do not disturb", g::MOON, Act::Set(std::rc::Rc::new(move |c| c.alerts.do_not_disturb = quiet))),
+        ("Black screen", g::SCREEN, Act::Blackout),
+        ("Reminders", g::BELL, Act::Tool(Tool::Page(REMINDERS))),
+        ("Notes", g::FILE, Act::Tool(Tool::Page(MEMOS))),
+        ("Locked folder", g::KEY, Act::Open(What::Vault)),
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
@@ -161,7 +171,12 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         v.push(hit(q, tr("Open in the browser"), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(u), 940));
     }
     let e = st.cfg.search.engine;
-    v.push(hit(q, &format!("{} {}", tr("Search with"), e.name()), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(e.url(q)), 40));
+    // What is told with a `/` is not something to look up.
+    if smooth_core::command::parse(q).is_none() {
+        v.push(hit(q, &format!("{} {}", tr("Search with"), e.name()), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(e.url(q)), 40));
+    }
+    crate::answers::add(st, q, &mut v);
+    v.extend(crate::answers::indexed(st, q));
     sort(&mut v);
     v
 }
@@ -193,7 +208,7 @@ mod tests {
         let first = |q: &str| results(&st, q)[0].title.clone();
         assert_eq!(first("notep"), "Notepad");
         assert_eq!(first("2+2*3"), "8");
-        assert_eq!(first("timer 10"), "Timer 10m");
+        assert_eq!(first("/timer 10"), "Timer 10m");
         assert_eq!(first("yt lofi beats"), "YouTube: lofi beats");
         assert_eq!(first("rust-lang.org"), "rust-lang.org");
         assert_eq!(first("shut"), "Shut down");

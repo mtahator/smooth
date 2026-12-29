@@ -26,6 +26,8 @@ pub enum What {
     Island(Island),
     Home,
     Start,
+    /// The search bar by itself.
+    Spotlight,
     Code,
     /// What was copied, to choose from.
     Clips,
@@ -48,6 +50,8 @@ pub enum What {
     Menu(Menu),
     Tip(String),
     Settings(Page),
+    /// The locked folder, in a window of its own.
+    Vault,
     Welcome(u8),
 }
 
@@ -69,6 +73,8 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    /// When the island at the top stays.
+    Live,
     Power,
     Awake,
     /// One part of the bar while it is arranged, and the parts that are not on it.
@@ -88,13 +94,14 @@ pub enum Page {
     Search,
     Alerts,
     Keys,
+    Assistant,
     Ai,
     Feeds,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Assistant, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,10 +112,80 @@ pub enum Tab {
     Notes,
 }
 
+/// Whether the service answers with the key, the address and the models as they are.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Probe {
+    Never,
+    /// Being asked; the number tells its answer from that of an earlier check.
+    Busy(u64),
+    Done(bool, String),
+}
+
 /// Under this number stands the board with all projects.
 pub const BOARD: u64 = 0;
 /// And under this one what is being done now.
 pub const WORK: u64 = u64::MAX;
+/// Under these two the reminders and the notes of one's own.
+pub const REMINDERS: u64 = u64::MAX - 1;
+pub const MEMOS: u64 = u64::MAX - 2;
+
+pub struct Vault {
+    pub key: smooth_platform::vault::Key,
+    pub items: Vec<smooth_core::vault::Item>,
+    /// The one whose secret is on view, and the one about to be deleted.
+    pub shown: Option<usize>,
+    pub sure: Option<usize>,
+    /// The form for a new master password is open.
+    pub changing: bool,
+}
+
+/// What the reminders, the notes and the commands of the search do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Tool {
+    RemindDone(u64),
+    RemindDelete(u64),
+    RemindSnooze(u64, i64),
+    MemoNew,
+    MemoOpen(u64),
+    MemoDelete(u64),
+    TestKey,
+    /// Choose files to attach in the window of Windows for that.
+    Browse,
+    /// Go on into this folder after the `#`.
+    Complete(String),
+    VaultEnter,
+    /// Open or leave the form for a new password, and apply it.
+    VaultChange,
+    VaultRekey,
+    VaultAdd,
+    VaultLock,
+    VaultShow(usize),
+    VaultCopy(usize),
+    VaultDelete(usize),
+    /// Attach this file to what is being written.
+    Attach(String),
+    Unattach(usize),
+    AddFolder(String),
+    /// Do what was told to the search.
+    Cmd(smooth_core::command::Command),
+    /// Put this into the search.
+    Fill(String),
+    /// Show a page of the window of the projects.
+    Page(u64),
+    Memo(u64),
+    /// Make the project the assistant proposed, or take it back.
+    Build,
+    Unbuild,
+    EndChat,
+    ForgetKey,
+    RemoveFolder(usize),
+}
+
+/// Rates of money to one dollar, and when they were read.
+pub struct Rates {
+    pub map: std::collections::HashMap<String, f64>,
+    pub at: std::time::Instant,
+}
 
 /// Where a bar of the chart is taken hold of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +228,22 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// A new reminder.
+    Reminder,
+    /// The key for the assistant.
+    ApiKey,
+    VaultPass,
+    VaultAgain,
+    VaultNew,
+    VaultName,
+    VaultValue,
+    ApiUrl,
+    StrongModel,
+    SimpleModel,
+    /// What the assistant is told about the user.
+    About,
+    /// A folder whose files are to be listed.
+    Folder,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -164,10 +257,13 @@ pub enum Slide {
     SideGap,
     TopGap,
     Shade,
+    Blur,
     Shadow,
     ShadowSize,
     ShadowDrop,
     IconSize,
+    /// A letter of the drawn equation.
+    Param(char),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,10 +278,29 @@ pub enum Session {
 /// A change to the settings.
 pub type Change = Rc<dyn Fn(&mut Config)>;
 
+/// What the island at the top shows once it has been clicked open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Card {
+    Welcome,
+    Player,
+    Work,
+    Timer,
+    Event,
+    Agents,
+    /// The notifications that wait to be read.
+    Notes,
+}
+
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
     None,
+    /// Open the island at the top.
+    Island(Card),
+    /// Put the island away although something is under way.
+    NextLanguage,
+    /// So many seconds more on the timer.
+    TimerAdd(i64),
     Open(What),
     Toggle(What),
     Close,
@@ -226,6 +341,9 @@ pub enum Act {
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
+    /// Open the program behind a notification on the island's card, or let that one go.
+    NoteShow(usize),
+    NoteDrop(usize),
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
@@ -244,6 +362,7 @@ pub enum Act {
     /// A step ticked off from outside its project.
     StepDone(u64, u64),
     Nothing,
+    Tool(Tool),
     WorkPause,
     WorkResume,
     WorkStop,
@@ -310,6 +429,14 @@ pub enum Act {
     LookForUpdate,
     Update,
     ColorPicker,
+    /// Spread out or gather the notifications of one program.
+    NoteFold(String),
+    /// Dismiss all that one program said.
+    NoteDropApp(String),
+    /// Silence a program, or let it speak again.
+    NoteMute(String),
+    /// A black screen over everything, while the computer goes on working.
+    Blackout,
     Quit,
     RestartExplorer,
 }
@@ -415,13 +542,30 @@ pub enum Pill {
     /// Agents that wait or work, when there is nothing else to tell.
     Agents,
     Volume,
+    Brightness,
+    /// The language or Caps Lock just changed.
+    Keys,
+    Clip,
     Toast,
     Shot,
     Code,
     Timer,
     Media,
     Next(usize),
+    /// Notifications that were not looked at yet: a small round island.
+    Notes,
     Idle,
+}
+
+/// How long something copied stays in the island, and how long it is spelled out there.
+pub const COPY_STAYS: std::time::Duration = std::time::Duration::from_secs(180);
+pub const COPY_SHOWS: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// How far a drop is from where it stands.
+pub struct Pull {
+    pub index: usize,
+    pub dx: smooth_motion::Animated,
+    pub dy: smooth_motion::Animated,
 }
 
 pub struct State {
@@ -441,6 +585,22 @@ pub struct State {
     pub recording: Option<smooth_core::config::Run>,
     /// The island the pointer has opened.
     pub peek: Option<smooth_core::config::Island>,
+    /// How far the drops of the top island are apart, 0 to 1.
+    pub split: smooth_motion::Animated,
+    /// The drop held with Ctrl, or springing back after it.
+    pub pull: Option<Pull>,
+    /// Which of the things the resting island says in turn.
+    pub turn: u32,
+    /// What the window in front says about what is being done.
+    pub mood: crate::mood::Mood,
+    /// What was copied last, and until when the island shows it.
+    pub copied: Option<(u64, Instant)>,
+    /// Space an island keeps open for the one held over it: whose it is, after which of its members,
+    /// and how wide.
+    pub room: Option<(Island, Island, f32)>,
+    /// The card the top island was clicked open to.
+    pub island: Option<Card>,
+    /// The user has put it away for what is under way now.
     pub user: String,
 
     pub apps: Vec<os::apps::App>,
@@ -479,11 +639,27 @@ pub struct State {
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
+    /// Notifications that the island holds until they are looked at, the newest first, and the ones
+    /// its card shows now.
+    pub unseen: Vec<os::notify::Note>,
+    pub viewing: Vec<os::notify::Note>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
+    /// The brightness Windows last told of, and until when the island shows that it changed.
+    pub brightness: Option<f32>,
+    pub brightness_until: Option<Instant>,
+    /// The programs whose notifications are spread out, and how far down the island's list is turned.
+    pub unfolded: Vec<String>,
+    pub notes_top: usize,
+    /// The language and Caps Lock, and until when the top island says they changed.
+    pub lang: String,
+    pub caps: bool,
+    pub keys_until: Option<Instant>,
+    /// What changed last was Caps Lock, not the language.
+    pub keys_caps: bool,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -498,6 +674,32 @@ pub struct State {
     pub plan: smooth_core::plan::Plan,
     /// The project on show and the step picked in it.
     pub plan_at: Option<u64>,
+    pub reminders: smooth_core::remind::Reminders,
+    pub memos: smooth_core::memo::Memos,
+    /// The note of one's own that is open.
+    pub memo_at: Option<u64>,
+    /// Files attached to what is being written.
+    pub attached: Vec<String>,
+    /// What was typed and attached, put by while files are being chosen.
+    pub browsing: Option<(String, Vec<String>)>,
+    /// The files of the chosen folders.
+    pub index: smooth_platform::folders::Index,
+    pub params: std::collections::BTreeMap<char, f64>,
+    pub rates: Option<Rates>,
+    pub chat: Option<crate::assist::Chat>,
+    /// Questions asked so far, to tell their answers apart.
+    pub asked: u64,
+    /// The project last built by the assistant.
+    pub built: Option<u64>,
+    pub ai_key: bool,
+    /// The last check of the service, asked for in Settings.
+    pub probe: Probe,
+    /// The locked folder while it is open, and whether there is one at all.
+    pub vault: Option<Vault>,
+    pub vault_there: bool,
+    /// A secret put on the clipboard, to be taken off again.
+    pub secret_copied: Option<String>,
+    pub ai_used: smooth_core::ai::Used,
     pub plan_pick: Option<u64>,
     pub plan_tab: PlanTab,
     /// The projects fill the screen.
@@ -562,7 +764,8 @@ pub fn palette(dark: bool, accent: Color, look: &smooth_core::config::Look) -> P
 impl State {
     /// Is this one of the black islands at the top?
     pub fn black(&self, what: &What) -> bool {
-        matches!(what, What::Island(i) if self.cfg.bar.black_top && self.cfg.bar.side(*i) == smooth_core::config::Edge::Top)
+        // While arranging, all are of one water, so that those near one another run together.
+        matches!(what, What::Island(i) if self.arrange || self.cfg.bar.black_top && self.cfg.bar.side(*i) == smooth_core::config::Edge::Top)
     }
     /// The colours of one view.
     pub fn pal_of(&self, what: &What) -> Palette {
@@ -616,6 +819,23 @@ impl State {
             picked: None,
             plan: Default::default(),
             plan_at: None,
+            reminders: Default::default(),
+            memos: Default::default(),
+            memo_at: None,
+            attached: vec![],
+            browsing: None,
+            index: Default::default(),
+            params: Default::default(),
+            rates: None,
+            chat: None,
+            asked: 0,
+            built: None,
+            ai_key: false,
+            probe: Probe::Never,
+            vault: None,
+            vault_there: false,
+            secret_copied: None,
+            ai_used: Default::default(),
             plan_pick: None,
             plan_tab: PlanTab::Tree,
             plan_full: false,
@@ -630,6 +850,13 @@ impl State {
             work_pick: None,
             recording: None,
             peek: None,
+            split: smooth_motion::Animated::new(0.0),
+            pull: None,
+            turn: 0,
+            mood: Default::default(),
+            copied: None,
+            room: None,
+            island: None,
             plan_sure: false,
             in_use: Default::default(),
             stats: Default::default(),
@@ -639,9 +866,19 @@ impl State {
             notes: vec![],
             notes_denied: false,
             toast: None,
+            unseen: vec![],
+            viewing: vec![],
             code: None,
             shot: None,
             volume_until: None,
+            brightness: None,
+            brightness_until: None,
+            unfolded: vec![],
+            notes_top: 0,
+            lang: String::new(),
+            caps: false,
+            keys_until: None,
+            keys_caps: false,
             tray: vec![],
             weather: None,
             towns: vec![],
@@ -773,12 +1010,30 @@ impl State {
             own
         }
     }
+    /// Work or a timer under way, which keeps the top island in sight.
+    pub fn busy(&self) -> bool {
+        // A paused work is not over: it goes only when finished.
+        self.timer.is_some() || self.work.active().is_some() || self.copied().is_some()
+    }
+    /// What was copied, while the island still shows it.
+    pub fn copied(&self) -> Option<&smooth_core::stash::StashItem> {
+        let (id, _) = self.copied.filter(|c| c.1 > Instant::now())?;
+        self.stash.items.iter().find(|i| i.id == id)
+    }
+    /// Copied only now: its words are spelled out, not only marked.
+    pub fn just_copied(&self) -> bool {
+        self.copied.is_some_and(|c| c.1 > Instant::now() + (COPY_STAYS - COPY_SHOWS))
+    }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
+        } else if self.brightness_until.is_some_and(|t| t > now) {
+            Pill::Brightness
+        } else if self.keys_until.is_some_and(|t| t > now) {
+            Pill::Keys
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.
             Pill::Shot
@@ -794,6 +1049,10 @@ impl State {
             Pill::Next(i)
         } else if !self.busy_agents().is_empty() {
             Pill::Agents
+        } else if self.copied().is_some() {
+            Pill::Clip
+        } else if !self.unseen.is_empty() {
+            Pill::Notes
         } else if self.track.is_some() {
             Pill::Media
         } else {
@@ -819,7 +1078,7 @@ impl State {
         t.windows.iter().any(|w| self.attention.contains(w)) || !t.windows.is_empty() && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.phase.waits())
     }
     /// An event starting within the hour.
-    fn next_event(&self) -> Option<usize> {
+    pub fn next_event(&self) -> Option<usize> {
         self.events.iter().position(|e| !e.all_day && e.start >= self.now - 300 && e.start <= self.now + 3600)
     }
     /// Events of one day, own ones included, in order: start, end, title, place, index of an own event.

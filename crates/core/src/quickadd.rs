@@ -46,6 +46,7 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
     let mut day = today;
     let mut minutes = None;
     let mut words: Vec<&str> = Vec::new();
+    let text = crate::persian::dates(text);
     let toks: Vec<&str> = text.split_whitespace().collect();
     let mut i = 0;
     while i < toks.len() {

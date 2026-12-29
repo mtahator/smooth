@@ -168,7 +168,7 @@ impl Glass {
         let rim = c.CreateShapeVisual()?;
         rim.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
         // Each line follows the shape at its own distance inside it, or outside when negative.
-        for (inset, width) in [(-0.5, 1.0), (1.75, 1.5), (0.5, 1.0)] {
+        for (inset, width) in [(-0.5, 1.0), (1.75, 1.5), (4.0, 5.0), (0.5, 1.0)] {
             let line = c.CreateRoundedRectangleGeometry()?;
             line.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector2(g.px - g.w * g.ax + ({inset}), g.py - g.h * g.ay + ({inset}))")))?)?;
             line.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(Max(g.w - 2 * ({inset}), 0), Max(g.h - 2 * ({inset}), 0))")))?)?;
@@ -202,6 +202,14 @@ impl Glass {
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
         })
+    }
+
+    /// Without glass, rim and shadow: the content alone shows, and draws its own shape.
+    pub fn bare(&self, on: bool) -> Result<()> {
+        self.shadow.SetIsVisible(!on)?;
+        self.rim.SetIsVisible(!on)?;
+        self.tint.SetIsVisible(!on)?;
+        self.backdrop.SetIsVisible(!on)
     }
 
     /// For glass that lies on other glass. The live backdrop only knows what is behind the window, so
@@ -273,7 +281,7 @@ impl Glass {
         self.tint.SetBrush(&gradient((0.0, 1.0), &p.sheen())?)?;
 
         let outside = Color::BLACK.alpha(if p.dark { 0.28 } else { 0.09 });
-        let lines = [c.CreateColorBrushWithColor(ui_color(outside))?.cast::<CompositionBrush>()?, gradient((0.0, 1.0), &p.bevel())?.cast()?, gradient((1.0, 1.0), &p.edge())?.cast()?];
+        let lines = [c.CreateColorBrushWithColor(ui_color(outside))?.cast::<CompositionBrush>()?, gradient((0.0, 1.0), &p.bevel())?.cast()?, gradient((0.0, 1.0), &p.depth())?.cast()?, gradient((1.0, 1.0), &p.edge())?.cast()?];
         for (i, brush) in lines.iter().enumerate() {
             self.rim.Shapes()?.GetAt(i as u32)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(brush)?;
         }

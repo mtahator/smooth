@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Smooth Spotlight — نمونه</title>
+<style>
+:root{--accent:#0a84ff;--ink:#14161a;--soft:#5d6470;--glass:rgba(248,249,252,.66);--edge:rgba(255,255,255,.75);--sel:rgba(20,30,50,.09);--line:rgba(20,30,50,.11)}
+@media (prefers-color-scheme:dark){:root{--ink:#f2f3f5;--soft:#a4aab5;--glass:rgba(30,32,38,.62);--edge:rgba(255,255,255,.14);--sel:rgba(255,255,255,.11);--line:rgba(255,255,255,.1)}}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"Segoe UI Variable Text","Segoe UI",Tahoma,sans-serif;color:var(--ink);height:100vh;overflow:hidden;
+ background:radial-gradient(60% 80% at 15% 20%,#8fd0ff,transparent),radial-gradient(70% 70% at 85% 75%,#2456d6,transparent),radial-gradient(50% 50% at 75% 10%,#f0d9a8,transparent),#5a86c8}
+@media (prefers-color-scheme:dark){body{background:radial-gradient(60% 80% at 15% 20%,#23486b,transparent),radial-gradient(70% 70% at 85% 75%,#3b2a63,transparent),#0d1018}}
+#stack{width:min(680px,calc(100vw - 32px));margin:18vh auto 0;display:flex;flex-direction:column;gap:10px;transition:.22s cubic-bezier(.2,.9,.3,1.2)}
+#stack.off{opacity:0;transform:scale(.94);pointer-events:none}
+.glass{background:var(--glass);backdrop-filter:blur(34px) saturate(1.8);-webkit-backdrop-filter:blur(34px) saturate(1.8);border:1px solid var(--edge);border-radius:26px;box-shadow:0 18px 50px rgba(0,0,0,.22)}
+#top{display:flex;align-items:center;gap:12px;padding:0 20px;min-height:62px;flex-wrap:wrap}
+svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+#q{flex:1;min-width:120px;border:0;background:none;outline:0;color:inherit;font:inherit;font-size:21px;padding:16px 0}
+#q::placeholder{color:var(--soft)}
+.chip{display:inline-flex;align-items:center;gap:6px;background:color-mix(in srgb,var(--accent) 16%,transparent);color:var(--accent);border-radius:10px;padding:4px 10px;font-size:13px}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
+#plus{width:32px;height:32px;border-radius:50%;background:var(--sel);display:grid;place-items:center}
+#list{border-top:1px solid var(--line);padding:8px;width:100%;max-height:360px;overflow:auto}
+#main{overflow:hidden}
+.row{display:flex;align-items:center;gap:12px;padding:8px 12px;border-radius:14px;cursor:pointer}
+.row.on{background:var(--sel)}
+.ic{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;background:var(--sel);flex:none;font-size:14px}
+.t{font-size:15px;line-height:1.35}.s{font-size:12px;color:var(--soft)}
+.k{margin-inline-start:auto;font-size:11px;color:var(--soft)}
+.big{font-size:26px;direction:ltr;unicode-bidi:plaintext}
+#panel{padding:16px 20px}
+#panel h3{font-size:15px;font-weight:600;margin-bottom:10px;display:flex;justify-content:space-between}
+.g{display:grid;grid-template-columns:1.3fr 60px 1fr;gap:6px 10px;font-size:13px;align-items:center}
+.bar{height:8px;border-radius:4px;background:var(--accent)}
+.sub{padding-inline-start:16px;color:var(--soft)}
+.btn{padding:7px 18px;border-radius:12px;background:var(--sel)}.btn.go{background:var(--accent);color:#fff}
+.acts{display:flex;gap:8px;margin-top:14px}
+canvas{width:100%;height:190px;display:block;direction:ltr}
+#timer{position:fixed;top:14px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:12px;padding:6px 16px;background:#000;color:#fff;border-radius:22px;font-size:14px;white-space:nowrap}
+#timer button{color:#fff}
+#hint{position:fixed;bottom:16px;inset-inline:16px;text-align:center;font-size:13px;color:#fff;text-shadow:0 1px 6px rgba(0,0,0,.6);line-height:2}
+#hint button{color:#fff;background:rgba(0,0,0,.28);border-radius:10px;padding:2px 10px;margin:0 3px;text-shadow:none}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){#stack{transition:none}}
+</style>
+</head>
+<body>
+<div id="timer" hidden><b dir="ltr"></b><span></span><button aria-label="توقف تایمر">✕</button></div>
+<input id="folder" type="file" webkitdirectory hidden>
+<div id="stack">
+  <div class="glass" id="main">
+    <div id="top">
+      <span id="lead"></span>
+      <span id="chips" style="display:contents"></span>
+      <input id="q" dir="auto" autocomplete="off" spellcheck="false" placeholder="جستجو یا / برای دستورها" aria-label="جستجو">
+      <button id="plus" aria-label="پیوست" hidden></button>
+    </div>
+    <div id="list" hidden></div>
+  </div>
+  <div class="glass" id="panel" hidden aria-live="polite"></div>
+</div>
+<div id="hint">
+  امتحان کن:
+  <button dir="auto" data-try="/">/ همه‌ی دستورها</button><button dir="auto" data-try="تایمر 25 مطالعه">تایمر</button><button dir="auto" data-try="chr">chr</button><button dir="auto" data-try="بیمه">بیمه</button><button dir="auto" data-try="100 km/h to mph">100 km/h to mph</button><button dir="auto" data-try="15% of 80">15% of 80</button><button dir="auto" data-try="y = sin(x)*x">y = sin(x)*x</button><button dir="auto" data-try="پروژه فروشگاه آنلاین تا آخر بهمن">پروژه</button>
+  <br>↑↓ انتخاب · Enter اجرا · Tab کارهای بیشتر · Esc برگشت · Ctrl+K باز و بسته · داده‌ها نمونه‌اند
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const I={search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',ask:'<path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/>',plus:'<path d="M12 5v14M5 12h14"/>'};
+const svg=n=>`<svg viewBox="0 0 24 24">${I[n]}</svg>`;
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
+const data=[
+ ['برنامه','Google Chrome','chrome کروم مرورگر','C'],['برنامه','Visual Studio Code','vscode code','<>'],['برنامه','Telegram','تلگرام','T'],['برنامه','Terminal','ترمینال powershell','>_'],['برنامه','Spotify','موسیقی music','♫'],['برنامه','Obsidian','نوت note','O'],
+ ['فایل','پیشنهاد طراحی فروشگاه.pdf','pdf design','PDF'],['فایل','قرارداد ۱۴۰۵.pdf','pdf contract','PDF','در متن فایل، صفحه‌ی ۴: «… پوشش بیمه‌ی تکمیلی …»','بیمه پوشش'],['فایل','گزارش فروش.xlsx','excel sales','X'],['فایل','طرح صفحه‌ی اول.png','image','▣'],
+ ['تسک','تمدید بیمه‌ی ماشین','insurance','✓','مهلت: پنجشنبه'],['پروژه','سایت فروشگاه','shop','▤','۶ تسک باز'],
+ ['کلیپ‌بورد','https://github.com/mtahator/smooth','github link','⎘'],
+ ['دستور','تایمر ۲۵ دقیقه','timer تمرکز','◷','',null,1500],['دستور','قفل کردن','lock','🔒'],['دستور','تنظیمات Smooth','settings','⚙']];
+let files=[],hits=[],sel=0;
+const q=$('q');
+
+function num(n){return +n.toPrecision(7)+''}
+function calc(s){
+  let m=s.match(/^\s*([\d.]+)\s*%\s*of\s*([\d.]+)\s*$/i);
+  if(m)return num(m[1]*m[2]/100);
+  m=s.match(/^\s*(-?[\d.]+)\s*([a-z/°3]+)\s+(?:to|in|به)\s+([a-z/°3]+)\s*$/i);
+  if(m){
+    const v=+m[1],a=m[2].toLowerCase(),b=m[3].toLowerCase();
+    if(a==='c'&&b==='f')return num(v*9/5+32)+' °F';
+    if(a==='f'&&b==='c')return num((v-32)*5/9)+' °C';
+    const U=[{mm:.001,cm:.01,m:1,km:1000,in:.0254,ft:.3048,mi:1609.344},{g:.001,kg:1,lb:.45359237},{ml:.001,l:1,m3:1000},{'m/s':1,'km/h':1/3.6,mph:.44704},{mb:1,gb:1024,tb:1048576}];
+    const t=U.find(u=>a in u&&b in u);
+    return t?num(v*t[a]/t[b])+' '+b:null;
+  }
+  if(/^[\d\s.+\-*/()^]+$/.test(s)&&/\d\s*[+\-*/^]\s*[\d(]/.test(s)){
+    try{const r=Function('return ('+s.replace(/\^/g,'**')+')')();return Number.isFinite(r)?num(r):null}catch{return null}
+  }
+  return null;
+}
+function plot(expr){
+  const body=expr.replace(/^\s*y\s*=/,'').replace(/\^/g,'**');
+  const left=body.replace(/\b(sin|cos|tan|sqrt|abs|log|exp|pi|x)\b/gi,'');
+  if(!/x/i.test(body)||/[a-z_\[\]{}'"`;=]/i.test(left))return null;
+  try{return Function('x','const {sin,cos,tan,sqrt,abs,log,exp,PI:pi}=Math;return '+body)}catch{return null}
+}
+
+const asking=()=>files.length>0||/^\s*[?؟]/.test(q.value)||/^\s*(np|project|پروژه)\s+\S/i.test(q.value);
+const atWord=()=>(q.value.match(/@([^@]*)$/)||[])[1];
+
+const latin=s=>s.replace(/[۰-۹٠-٩]/g,d=>d.charCodeAt(0)&15);
+function duration(t){
+  t=latin(t.trim().toLowerCase()).replace(/ساعت/g,'h').replace(/دقیقه/g,'m').replace(/ثانیه/g,'s').replace(/\s+و\s+/g,' ');
+  if(/^\d+$/.test(t))return +t*60;
+  let m=t.match(/^(\d+):(\d\d?)$/);
+  if(m)return +m[1]*60+ +m[2];
+  if(!/^(\s*\d+(\.\d+)?\s*[hms])+$/.test(t))return 0;
+  let total=0;
+  for(const [,n,u] of t.matchAll(/([\d.]+)\s*([hms])/g))total+=n*{h:3600,m:60,s:1}[u];
+  return Math.round(total);
+}
+const clock=s=>(s>=3600?Math.floor(s/3600)+':':'')+String(Math.floor(s/60)%60).padStart(2,'0')+':'+String(s%60).padStart(2,'0');
+let tick=0;
+function stopTimer(){clearInterval(tick);$('timer').hidden=true}
+function startTimer(seconds,label){
+  stopTimer();
+  const t=$('timer'),end=Date.now()+seconds*1000;
+  const paint=()=>{const left=Math.max(0,Math.ceil((end-Date.now())/1000));t.querySelector('b').textContent=clock(left);t.querySelector('span').textContent=left?label:'وقت تمام شد';if(!left)clearInterval(tick)};
+  t.hidden=false;paint();tick=setInterval(paint,250);
+  q.value='';files=[];closePanel();search();
+}
+const HELP=[
+  ['پروژه فروشگاه تا آخر بهمن','ساخت پروژه (کوتاه: np)'],
+  ['تایمر 25 مطالعه','تایمر؛ 25 یعنی دقیقه (کوتاه: t)'],
+  ['تایمر 1h 30m','تایمر با ساعت و دقیقه'],
+  ['تایمر توقف','توقف تایمر'],
+  ['تسک تماس با علی','تسک جدید (کوتاه: nt)'],
+  ['یادآور فردا ساعت ۵ پرداخت قبض','یادآور (کوتاه: r)'],
+  ['نوت ایده‌ی صفحه‌ی اول','نوت سریع (کوتاه: n)']];
+function added(what,text){
+  const p=panel(what+' اضافه شد ✓','نمونه');p.append(el('div','t',text));
+  q.value='';search();$('panel').hidden=false;
+  buttons(p,[['برگرداندن',()=>{closePanel();search()}]]);
+}
+function commands(text){
+  if(text.startsWith('/'))return HELP.filter(([ex,about])=>(ex+about).includes(text.slice(1).trim())).map(([ex,about])=>({kind:'راهنما',title:ex,icon:'/',sub:about,fill:ex,run:()=>{q.value=ex;search()}}));
+  const m=text.match(/^(\S+)(?:\s+(.*))?$/);
+  if(!m)return [];
+  const word=m[1].toLowerCase(),rest=(m[2]||'').trim();
+  const hint=(icon,title,sub)=>[{kind:'دستور',title,icon,sub,run:()=>{q.value=text+' ';search()}}];
+  if(['تایمر','timer','t'].includes(word)){
+    if(!rest)return hint('◷','تایمر','مدت را بنویس: 25 یا 90s یا 1h 30m یا 1:30');
+    if(['توقف','stop'].includes(rest))return [{kind:'دستور',title:'توقف تایمر',icon:'◷',sub:'Enter',run:()=>{stopTimer();q.value='';search()}}];
+    const words=rest.split(/\s+/);
+    for(let n=words.length;n>0;n--){
+      const secs=duration(words.slice(0,n).join(' ')),label=words.slice(n).join(' ');
+      if(secs>0&&secs<=86400)return [{kind:'دستور',title:'شروع تایمر '+clock(secs),icon:'◷',sub:label||'Enter: شروع',run:()=>startTimer(secs,label)}];
+    }
+    return [];
+  }
+  if(['پروژه','project','np'].includes(word)){
+    const name=rest.replace(/^جدید\s*/,'');
+    if(!name)return hint('▤','پروژه‌ی جدید','اسم پروژه را بنویس؛ مهلت با «تا …»');
+    return [{kind:'دستور',title:'ساخت پروژه: '+name.split(/\s+تا\s+/)[0],icon:'▤',sub:'Enter: دیدن پیش‌نویس',run:()=>draft(name)}];
+  }
+  for(const [keys,title,icon] of [[['تسک','nt'],'تسک','✓'],[['یادآور','r'],'یادآور','⏰'],[['نوت','note','n'],'نوت','✎']]){
+    if(keys.includes(word))return rest?[{kind:'دستور',title:title+' جدید: '+rest,icon,sub:'Enter: اضافه کن',run:()=>added(title,rest)}]:hint(icon,title+' جدید','متنش را بنویس');
+  }
+  return [];
+}
+function search(){
+  const text=q.value.trim(),low=text.toLowerCase(),at=atWord();
+  hits=[];
+  if(at!==undefined){
+    const words=at.toLowerCase().replace(/\\/g,'/').split(/\s+/).filter(Boolean);
+    const found=data.filter(d=>d[0]==='فایل'&&!files.includes(d[1])&&words.every(w=>(d[2]+' '+d[1]).toLowerCase().includes(w)));
+    hits=found.slice(0,6).map(d=>({kind:'پیوست',title:d[1],icon:d[3],sub:d[7]||'Enter یا Tab: پیوست',run:()=>attach(d[1])}));
+    hits.push({kind:'پوشه',title:hits.length?'پوشه‌ی دیگری اضافه کن':'پیدا نشد؛ پوشه‌ی فایل‌ها را بده',icon:'📁',sub:found.length>6?found.length+' فایل؛ بیشتر بنویس تا کم شود':'فقط اسم‌ها خوانده می‌شود',run:()=>$('folder').click()});
+  }else if(text.startsWith('/')){
+    hits=commands(text);
+  }else if(text){
+    const c=calc(text),f=/^\s*y\s*=/.test(text)&&plot(text);
+    if(c!=null)hits.push({kind:'جواب',title:c,big:true,icon:'=',sub:'Enter: کپی',run:()=>{navigator.clipboard?.writeText(c).catch(()=>{});say('کپی شد')}});
+    if(f)hits.push({kind:'نمودار',title:text,icon:'ƒ',sub:'Enter: باز کردن نمودار',run:()=>graph(f)});
+    for(const d of data){
+      const [kind,title,keys,icon,sub,inside,secs]=d,name=title.toLowerCase();
+      let score=d[7]?(name.includes(low)?2:0):name.startsWith(low)?3:name.includes(low)?2:keys.toLowerCase().includes(low)?1.5:inside&&inside.includes(low)?1:0;
+      if(score)hits.push({kind,title,icon,sub:sub&&(!inside||score===1)?sub:kind,score,
+        run:secs?()=>startTimer(secs,'تمرکز'):()=>say('باز شد: '+title),more:kind==='فایل'?[['باز کردن',()=>say('باز شد: '+title)],['کپی مسیر',()=>say('مسیر کپی شد')],['درباره‌اش بپرس',()=>{q.value='';attach(title);q.value='؟ ';search()}]]:null});
+    }
+    hits.sort((a,b)=>(b.score??9)-(a.score??9));
+    const own=commands(text);
+    hits=[...own,...hits].slice(0,6);
+    const ask={kind:'دستیار',title:'بپرس',icon:'✦',sub:text.replace(/^[?؟]\s*/,''),run:answer};
+    if(asking()&&!own.length)hits.unshift(ask);else hits.push(ask);
+  }
+  sel=0;draw();
+}
+function draw(){
+  const list=$('list');
+  list.textContent='';
+  list.hidden=!hits.length;
+  hits.forEach((h,i)=>{
+    const row=el('div','row'+(i===sel?' on':''));
+    const body=el('div');
+    body.append(el('div',h.big?'big':'t',h.title),el('div','s',h.sub));
+    row.append(el('span','ic',h.icon),body,el('span','k',i===sel?(h.more?'Tab ⋯   ↵':'↵'):h.kind));
+    row.onmousemove=()=>{if(sel!==i){sel=i;draw()}};
+    row.onclick=()=>h.run();
+    list.append(row);
+  });
+  $('lead').innerHTML=svg(asking()?'ask':'search');
+  $('lead').style.color=asking()?'var(--accent)':'var(--soft)';
+  $('plus').hidden=!asking();
+  const chips=$('chips');
+  chips.textContent='';
+  files.forEach((name,i)=>{
+    const c=el('button','chip');c.append(el('bdi',null,name),el('span',null,'✕'));
+    c.onclick=()=>{files.splice(i,1);search();q.focus()};
+    chips.append(c);
+  });
+}
+function attach(name){files.push(name);q.value=q.value.replace(/\s*@[^@]*$/,'')+' ';closePanel();search();q.focus()}
+function closePanel(){$('panel').hidden=true}
+function panel(title,tag){
+  const p=$('panel');p.textContent='';p.hidden=false;
+  const h=el('h3');h.append(el('span',null,title),el('span','s',tag||''));p.append(h);return p;
+}
+function buttons(p,items){
+  const a=el('div','acts');
+  items.forEach(([label,fn,main])=>{const b=el('button','btn'+(main?' go':''),label);b.onclick=fn;a.append(b)});
+  p.append(a);
+}
+function say(t){panel(t)}
+function answer(){
+  const p=panel('دستیار','جواب نمونه');
+  p.append(el('div','t','در برنامه‌ی واقعی جواب مدل همین‌جا کلمه‌به‌کلمه نوشته می‌شود.'+(files.length?' فایل‌های پیوست: '+files.join('، '):'')));
+}
+function draft(text){
+  hits=[];draw();
+  const [name,due]=text.split(/\s+تا\s+/);
+  const p=panel('پیش‌نویس: '+name,due?'مهلت: '+due+' · هنوز ساخته نشده':'هنوز ساخته نشده');
+  const g=el('div','g');
+  [['۱. طراحی','۱۲ روز',0,22],['وایرفریم صفحه‌ها','۵ روز',0,9,1],['طراحی رابط','۷ روز',9,13,1],['۲. ساخت سایت','۲۸ روز',22,52],['۳. درگاه پرداخت','۷ روز',74,13],['۴. تست و انتشار','۷ روز',87,13]].forEach(([t,d,s,w,sub])=>{
+    const track=el('div'),bar=el('div','bar');
+    bar.style.cssText=`margin-inline-start:${s}%;width:${w}%;opacity:${sub?.45:1}`;
+    track.append(bar);g.append(el('span',sub?'sub':'',t),el('span','s',d),track);
+  });
+  p.append(g);
+  if(files.length)p.append(el('div','s','مرجع‌ها: '+files.join('، ')));
+  buttons(p,[['بساز',()=>{const d=panel('ساخته شد ✓','نمونه');d.append(el('div','s','پروژه با ۴ مرحله به پروژه‌ها اضافه شد.'));buttons(d,[['برگرداندن',()=>draft(text)]])},true],['لغو',()=>{closePanel();search()}]]);
+}
+function graph(f){
+  const p=panel(q.value,'نمودار'),c=el('canvas');p.append(c);
+  const r=devicePixelRatio,w=c.clientWidth,h=c.clientHeight,x=c.getContext('2d');
+  c.width=w*r;c.height=h*r;x.scale(r,r);
+  const k=w/20,css=getComputedStyle(document.body);
+  x.strokeStyle=css.getPropertyValue('--soft');x.globalAlpha=.4;x.beginPath();x.moveTo(0,h/2);x.lineTo(w,h/2);x.moveTo(w/2,0);x.lineTo(w/2,h);x.stroke();
+  x.globalAlpha=1;x.strokeStyle=css.getPropertyValue('--accent');x.lineWidth=2.2;x.beginPath();
+  let pen=false;
+  for(let i=0;i<=w;i++){const y=h/2-f((i-w/2)/k)*k;if(!Number.isFinite(y)||Math.abs(y)>h*4){pen=false;continue}pen?x.lineTo(i,y):x.moveTo(i,y);pen=true}
+  x.stroke();
+}
+function toggle(){const s=$('stack');s.classList.toggle('off');if(!s.classList.contains('off'))q.focus()}
+
+q.oninput=()=>{closePanel();search()};
+q.onkeydown=e=>{
+  if(e.isComposing)return;
+  const h=hits[sel];
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();if(hits.length){sel=(sel+(e.key==='ArrowDown'?1:-1)+hits.length)%hits.length;draw()}}
+  else if(e.key==='Enter'){e.preventDefault();h&&h.run()}
+  else if(e.key==='Tab'){
+    e.preventDefault();
+    if(!h)return;
+    if(h.kind==='پیوست'||h.fill)h.run();
+    else if(h.more){hits=h.more.map(([title,run])=>({kind:'کار',title,icon:'›',sub:h.title,run}));sel=0;draw()}
+  }
+  else if(e.key==='Backspace'&&!q.value&&files.length){files.pop();search()}
+  else if(e.key==='Escape'){
+    e.preventDefault();
+    if(!$('panel').hidden){closePanel();search()}else if(q.value||files.length){q.value='';files=[];search()}else toggle();
+  }
+};
+addEventListener('keydown',e=>{if(e.ctrlKey&&e.code==='KeyK'){e.preventDefault();toggle()}});
+$('folder').onchange=e=>{
+  let n=0;
+  for(const f of e.target.files){
+    const ext=(f.name.split('.').pop()||'').toLowerCase();
+    if(!['pdf','docx','xlsx','pptx','txt','md','png','jpg'].includes(ext))continue;
+    const path=f.webkitRelativePath;
+    data.push(['فایل',f.name,path.toLowerCase(),ext==='pdf'?'PDF':ext.slice(0,3),'',null,null,path]);n++;
+  }
+  e.target.value='';
+  if(atWord()===undefined)q.value=q.value.trimEnd()+' @';
+  search();say(n+' فایل از پوشه اضافه شد');q.focus();
+};
+$('plus').innerHTML=svg('plus');
+$('plus').onclick=()=>{q.value=q.value.trimEnd()+' @';closePanel();search();q.focus()};
+document.querySelectorAll('[data-try]').forEach(b=>b.onclick=()=>{$('stack').classList.remove('off');files=[];q.value=b.dataset.try;closePanel();search();q.focus()});
+search();q.focus();
+</script>
+</body>
+</html>

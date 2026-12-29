@@ -25,6 +25,14 @@ pub enum Msg {
     /// Another program asks.
     Api(crate::api::Asked),
     Key(os::keys::Key),
+    Rates(std::collections::HashMap<String, f64>),
+    Index(os::folders::Index),
+    /// The reply to a question, by the number it was asked under.
+    Claude(u64, Result<smooth_core::ai::Reply, String>),
+    /// What a check of the service found: the models that answered, or what went wrong.
+    Probed(u64, Result<String, String>),
+    /// The files chosen to be attached; none if the choosing was given up.
+    Browsed(Vec<String>),
     /// The words read in a picture of the stash.
     Ocr(u64, String),
     Track(Option<os::media::Track>),
@@ -69,6 +77,8 @@ pub enum Msg {
     Agents(Option<Vec<Agent>>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
+    /// What lies under a screen's glass now, small and blurred.
+    Backdrop(isize, Pixels),
     Wallpapers(Vec<String>),
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
@@ -292,13 +302,33 @@ pub fn files(link: &Link, query: String) {
         if current() {
             link.send(Msg::Files(query.clone(), hits.clone()));
         }
+        // Then the rest of the computer, where the name alone is looked for.
+        os::names::refresh();
+        let more: Vec<_> = os::names::find(&query, MAX, current).into_iter().filter(|h| !hits.iter().any(|x| x.path.eq_ignore_ascii_case(&h.path))).collect();
+        if !more.is_empty() && current() {
+            hits.extend(more);
+            hits.sort_by_key(|h| os::names::rank(&h.name, &query));
+            hits.truncate(MAX);
+            link.send(Msg::Files(query.clone(), hits.clone()));
+        }
+        // Then those that only say it inside.
         if hits.len() < MAX && current() {
-            let more = os::files::elsewhere(&query, MAX - hits.len());
-            if !more.is_empty() && current() {
-                hits.extend(more);
+            let inside: Vec<_> = os::files::contents(&query, MAX).into_iter().filter(|h| !hits.iter().any(|x| x.path == h.path)).take(MAX - hits.len()).collect();
+            if !inside.is_empty() && current() {
+                hits.extend(inside);
                 link.send(Msg::Files(query, hits));
             }
         }
+    });
+}
+
+/// What a dollar buys in other money.
+pub fn rates(link: &Link) {
+    let link = link.clone();
+    thread("rates", move || {
+        let json = os::web::get("https://open.er-api.com/v6/latest/USD").ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let map = json.and_then(|v| Some(v.get("rates")?.as_object()?.iter().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect()));
+        link.send(Msg::Rates(map.unwrap_or_default()));
     });
 }
 
@@ -471,7 +501,7 @@ fn codex() -> Option<Plan> {
 }
 
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
-pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>) {
+pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i32, i32)>, blur: f32) {
     let link = link.clone();
     thread("wallpaper", move || {
         let small = os::wallpaper::pixels(&os::wallpaper::current(main.0, main.1), 320, 180);
@@ -480,7 +510,7 @@ pub fn wallpaper(link: &Link, main: (i32, i32), screens: Vec<(isize, i32, i32, i
             .into_iter()
             .map(|(id, x, y, w, h)| {
                 let mut p = os::wallpaper::pixels(&os::wallpaper::current(x + w / 2, y + h / 2), (w / 8).max(1) as u32, (h / 8).max(1) as u32);
-                p.blur(9);
+                p.blur((blur * 18.0).round() as usize);
                 (id, p)
             })
             .collect();

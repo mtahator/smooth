@@ -117,7 +117,15 @@ fn side(ui: &mut Ui, mut a: Rect) {
     let running = st.work.active().map(|w| super::work::length(w.seconds(st.now_secs()))).unwrap_or_default();
     entry(ui, line(&mut a), glyph(g::HOME), tr("Dashboard"), ("", c.dim), st.plan_at == Some(BOARD), Act::PlanOpen(Some(BOARD)));
     entry(ui, line(&mut a), glyph(g::PLAY), tr("Work"), (&running, c.accent), st.plan_at == Some(WORK), Act::PlanOpen(Some(WORK)));
+    if st.built.is_some_and(|id| st.plan_at == Some(id)) {
+        entry(ui, line(&mut a), glyph(g::CLOSE), tr("Undo building"), ("", c.dim), false, Act::Tool(Tool::Unbuild));
+    }
     entry(ui, line(&mut a), glyph(g::TODO), tr("To do"), (&open.to_string(), c.dim), st.plan_at.is_none(), Act::PlanOpen(None));
+    let due = st.reminders.items.iter().filter(|r| !r.done).count();
+    entry(ui, line(&mut a), glyph(g::BELL), tr("Reminders"), (&due.to_string(), c.dim), st.plan_at == Some(REMINDERS), Act::PlanOpen(Some(REMINDERS)));
+    entry(ui, line(&mut a), glyph(g::FILE), tr("Notes"), (&st.memos.items.len().to_string(), c.dim), st.plan_at == Some(MEMOS), Act::PlanOpen(Some(MEMOS)));
+    let shut = if st.vault.is_some() { "" } else { tr("Locked") };
+    entry(ui, line(&mut a), glyph(g::KEY), tr("Locked folder"), (shut, c.dim), false, Act::Open(What::Vault));
 
     let list = projects(st);
     if list.is_empty() {
@@ -179,6 +187,14 @@ pub fn draw(ui: &mut Ui) {
     let mut a = rect(a.x + (spare / 2.0).round(), a.y, a.w - spare, a.h);
     if st.plan_at == Some(BOARD) {
         return board(ui, a);
+    }
+    if st.plan_at == Some(REMINDERS) {
+        title(ui, &mut a, tr("Reminders"));
+        return super::keep::reminders(ui, a);
+    }
+    if st.plan_at == Some(MEMOS) {
+        title(ui, &mut a, tr("Notes"));
+        return super::keep::notes(ui, a);
     }
     if st.plan_at == Some(WORK) {
         title(ui, &mut a, tr("Work"));
@@ -293,6 +309,12 @@ pub fn body(ui: &mut Ui) {
     let st = ui.st;
     if st.plan_at == Some(BOARD) {
         return cards(ui);
+    }
+    if st.plan_at == Some(REMINDERS) {
+        return super::keep::reminder_rows(ui);
+    }
+    if st.plan_at == Some(MEMOS) {
+        return super::keep::note_rows(ui);
     }
     if st.plan_at == Some(WORK) {
         return super::work::rows(ui);
